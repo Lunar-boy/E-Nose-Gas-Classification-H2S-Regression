@@ -23,3 +23,9 @@ checkpoints/
 tmp_confmat_panels/
 1.pdf
 1.png
+figure
+outputs_baseline
+*tex
+*png
+*csv
+

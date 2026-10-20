@@ -11,7 +11,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.colors import Normalize
-from PIL import Image
+from mpl_nimbus_roman import set_global_font
 
 
 PREFERRED_METRICS = ["accuracy", "precision_macro", "recall_macro", "f1_macro"]
@@ -138,23 +138,14 @@ def _apply_heatmap_grid(ax, n_rows: int, n_cols: int):
     ax.tick_params(which="minor", bottom=False, left=False)
 
 
-def plot_top_heatmaps(fig, gs, metrics, models, means, stds, cmap="viridis"):
-    ax_left = fig.add_subplot(gs[0, 0])
-    ax_right = fig.add_subplot(gs[0, 1])
+def plot_run_heatmap(fig, metrics, models, means, stds, cmap="viridis"):
+    ax = fig.add_subplot(111)
+    if "run" not in means:
+        raise ValueError("Run-level data not found in metrics summary.")
 
-    axes = [("window", ax_left, "Window-level (mean ± std)"),
-            ("run", ax_right, "Run-level (mean ± std)")]
-
-    shared_im = None
-    for level, ax, title in axes:
-        if level not in means:
-            ax.text(0.5, 0.5, f"{level} level missing", ha="center", va="center", transform=ax.transAxes)
-            ax.set_axis_off()
-            continue
-
-        data = means[level]
-        std_data = stds.get(level)
-        im = ax.imshow(
+    data = means["run"]
+    std_data = stds.get("run")
+    im = ax.imshow(
             data,
             vmin=0,
             vmax=1,
@@ -162,39 +153,35 @@ def plot_top_heatmaps(fig, gs, metrics, models, means, stds, cmap="viridis"):
             interpolation="nearest",
             aspect="auto",
             origin="upper",
-        )
-        if shared_im is None:
-            shared_im = im
+    )
+    _apply_heatmap_grid(ax, len(models), len(metrics))
+    metric_labels = [abbreviate_metric(m) for m in metrics]
+    ax.set_xticklabels(metric_labels, rotation=0, ha="center")
+    ax.set_yticklabels(models)
 
-        _apply_heatmap_grid(ax, len(models), len(metrics))
-        metric_labels = [abbreviate_metric(m) for m in metrics]
-        ax.set_xticklabels(metric_labels, rotation=0, ha="center")
-        ax.set_yticklabels(models)
-        ax.set_title(title)
+    for i in range(data.shape[0]):
+        for j in range(data.shape[1]):
+            mean_val = data[i, j]
+            std_val = std_data[i, j] if std_data is not None else np.nan
+            if np.isnan(mean_val):
+                ax.text(j, i, "NA", ha="center", va="center", fontsize=14, fontweight="bold", color="black")
+                continue
+            if not np.isnan(std_val):
+                ax.text(j, i - 0.12, f"{mean_val:.3f}", ha="center", va="center", fontsize=14, fontweight="bold", color="black")
+                ax.text(j, i + 0.18, f"±{std_val:.3f}", ha="center", va="center", fontsize=12, fontweight="bold", color="black")
+            else:
+                ax.text(j, i, f"{mean_val:.3f}", ha="center", va="center", fontsize=14, fontweight="bold", color="black")
 
-        for i in range(data.shape[0]):
-            for j in range(data.shape[1]):
-                mean_val = data[i, j]
-                std_val = std_data[i, j] if std_data is not None else np.nan
-                if np.isnan(mean_val):
-                    ax.text(j, i, "NA", ha="center", va="center", fontsize=8, color="black")
-                    continue
-                color = "white" if mean_val >= 0.6 else "black"
-                if level == "run" and models[i] == "LSTM" and metrics[j] == "precision_macro":
-                    color = "white"
-                if not np.isnan(std_val):
-                    ax.text(j, i - 0.12, f"{mean_val:.3f}", ha="center", va="center", fontsize=8, color=color)
-                    ax.text(j, i + 0.18, f"±{std_val:.3f}", ha="center", va="center", fontsize=6, color=color)
-                else:
-                    ax.text(j, i, f"{mean_val:.3f}", ha="center", va="center", fontsize=8, color=color)
-
-    if shared_im is not None:
-        cbar = fig.colorbar(shared_im, ax=[ax_left, ax_right], fraction=0.046, pad=0.02)
-        cbar.set_label("Mean score")
-        if getattr(cbar, "solids", None) is not None:
-            cbar.solids.set_rasterized(True)
-
-    return ax_left, ax_right
+    cbar = fig.colorbar(im, ax=ax, fraction=0.046, pad=0.02)
+    cbar.set_label("Performance Score", fontsize=13, fontweight="bold", rotation=270, labelpad=22)
+    cbar.ax.tick_params(labelsize=13)
+    for label in cbar.ax.get_yticklabels():
+        label.set_fontweight("bold")
+    for spine in ax.spines.values():
+        spine.set_linewidth(1.9)
+    for label in (*ax.get_xticklabels(), *ax.get_yticklabels()):
+        label.set_fontweight("bold")
+    return ax
 
 
 def plot_delta_panel(fig, gs, metrics, models, means, stds, delta_style="heatmap"):
@@ -249,7 +236,7 @@ def plot_delta_panel(fig, gs, metrics, models, means, stds, delta_style="heatmap
         for j in range(delta_mean.shape[1]):
             mean_val = delta_mean[i, j]
             if np.isnan(mean_val):
-                ax.text(j, i, "NA", ha="center", va="center", fontsize=8)
+                ax.text(j, i, "NA", ha="center", va="center", fontsize=14, fontweight="bold", color="black")
                 continue
             primary = f"{mean_val:+.3f}"
             if delta_std is not None and not np.isnan(delta_std[i, j]):
@@ -258,12 +245,10 @@ def plot_delta_panel(fig, gs, metrics, models, means, stds, delta_style="heatmap
                 secondary = None
 
             if secondary is not None:
-                color = "white" if (models[i] == "SVM" and metrics[j] == "precision_macro") else "black"
-                ax.text(j, i - 0.12, primary, ha="center", va="center", fontsize=8, color=color)
-                ax.text(j, i + 0.18, secondary, ha="center", va="center", fontsize=6, color=color)
+                ax.text(j, i - 0.12, primary, ha="center", va="center", fontsize=14, fontweight="bold", color="black")
+                ax.text(j, i + 0.18, secondary, ha="center", va="center", fontsize=12, fontweight="bold", color="black")
             else:
-                color = "white" if (models[i] == "SVM" and metrics[j] == "precision_macro") else "black"
-                ax.text(j, i, primary, ha="center", va="center", fontsize=8, color=color)
+                ax.text(j, i, primary, ha="center", va="center", fontsize=14, fontweight="bold", color="black")
 
     cbar = fig.colorbar(im, ax=ax, fraction=0.046, pad=0.02)
     cbar.set_label("Δ (run - window)")
@@ -273,49 +258,26 @@ def plot_delta_panel(fig, gs, metrics, models, means, stds, delta_style="heatmap
         cbar.solids.set_rasterized(True)
 
 
-def save_outputs(fig, out_dir: str, export_mode: str):
+def save_outputs(fig, out_dir: str):
     out_png = os.path.join(out_dir, "metrics_summary_viz.png")
-    out_pdf_safe = os.path.join(out_dir, "metrics_summary_viz_SAFE.pdf")
-    out_pdf_mixed = os.path.join(out_dir, "metrics_summary_viz_MIXED.pdf")
-
     fig.savefig(out_png, dpi=600, bbox_inches="tight", facecolor="white", transparent=False)
     print(f"Saved PNG: {out_png}")
 
-    if export_mode in ("safe", "both"):
-        with Image.open(out_png) as img:
-            img.convert("RGB").save(out_pdf_safe, "PDF", resolution=600.0)
-        print(f"Saved SAFE PDF: {out_pdf_safe}")
-
-    if export_mode in ("mixed", "both"):
-        fig.savefig(out_pdf_mixed, dpi=300, bbox_inches="tight", facecolor="white", transparent=False)
-        print(f"Saved MIXED PDF: {out_pdf_mixed}")
-
-
-def write_latex_test(out_dir: str):
-    tex_path = os.path.join(out_dir, "test_include.tex")
-    content = "\\\\documentclass{article}\\n\\\\usepackage{graphicx}\\n\\\\begin{document}\\n\\\\includegraphics[width=\\\\linewidth]{metrics_summary_viz_SAFE.pdf}\\n\\\\end{document}\\n"
-    with open(tex_path, "w", encoding="utf-8") as f:
-        f.write(content)
-    print(f"Wrote LaTeX test file: {tex_path}")
-
 
 def main():
-    parser = argparse.ArgumentParser(description="Plot metrics summary heatmaps and delta panel.")
-    parser.add_argument("--csv", default="/home/chunzhi/Desktop/nose/Network/outputs_baseline_rf/metrics_summary.csv")
-    parser.add_argument("--out_dir", default="/home/chunzhi/Desktop/nose/Network/outputs_baseline/")
-    parser.add_argument("--delta_style", choices=["heatmap"], default="heatmap")
-    parser.add_argument("--export", choices=["safe", "mixed", "both"], default="both")
+    parser = argparse.ArgumentParser(description="Plot Run-level metrics summary heatmap.")
+    parser.add_argument("--csv", default="/home/nate/Desktop/E-Nose-Gas-Classification-H2S-Regression/outputs_baseline//metrics_summary.csv")
+    parser.add_argument("--out_dir", default="/home/nate/Desktop/E-Nose-Gas-Classification-H2S-Regression/outputs_baseline/")
     args = parser.parse_args()
 
+    set_global_font()
     df = load_and_validate(args.csv)
     metrics, std_map = detect_metrics(df)
     model_order = sort_models(df, metrics)
 
-    levels = sorted(df["level"].dropna().unique())
-    # Only care about window/run for plots
-    levels = [lvl for lvl in levels if lvl in ("window", "run")]
+    levels = ["run"] if (df["level"] == "run").any() else []
     if not levels:
-        raise ValueError("No recognized levels found (expected 'window' and/or 'run').")
+        raise ValueError("Run-level data not found in metrics summary.")
 
     means, stds = prepare_matrices(df, metrics, std_map, model_order, levels)
 
@@ -325,34 +287,27 @@ def main():
     fig_height = max(6.0, 3.5 + 0.4 * n_models)
 
     plt.rcParams.update({
-        "font.size": 9,
-        "axes.titlesize": 10,
-        "axes.labelsize": 9,
-        "xtick.labelsize": 8,
-        "ytick.labelsize": 8,
-        "pdf.fonttype": 42,
-        "ps.fonttype": 42,
+        "font.size": 13,
+        "font.weight": "bold",
+        "axes.titleweight": "bold",
+        "axes.labelweight": "bold",
+        "axes.titlesize": 13,
+        "axes.labelsize": 13,
+        "xtick.labelsize": 13,
+        "ytick.labelsize": 13,
+        "axes.linewidth": 1.9,
+        "lines.linewidth": 1.9,
     })
 
     fig = plt.figure(figsize=(fig_width, fig_height))
     fig.set_facecolor("white")
-    gs = fig.add_gridspec(2, 2, height_ratios=[1.0, 1.1], wspace=0.25, hspace=0.35)
-
-    plot_top_heatmaps(fig, gs, metrics, model_order, means, stds)
-    plot_delta_panel(fig, gs, metrics, model_order, means, stds, delta_style=args.delta_style)
+    plot_run_heatmap(fig, metrics, model_order, means, stds)
 
     os.makedirs(args.out_dir, exist_ok=True)
     for ax in fig.axes:
         ax.set_facecolor("white")
 
-    # Rasterize heatmaps for mixed export only.
-    if args.export in ("mixed", "both"):
-        for ax in fig.axes:
-            for artist in ax.get_images():
-                artist.set_rasterized(True)
-
-    save_outputs(fig, args.out_dir, args.export)
-    write_latex_test(args.out_dir)
+    save_outputs(fig, args.out_dir)
     plt.close(fig)
 
 

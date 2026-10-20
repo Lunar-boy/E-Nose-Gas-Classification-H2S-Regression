@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
 """
-Render confusion-matrix heatmaps as truecolor raster panels and compose a vector-text PDF.
-LaTeX note: prefer pdflatex or lualatex (avoid latex->dvips), and include graphicx/xcolor.
+Render KNN and RF confusion-matrix heatmaps as a PNG panel.
+python3 plot_confmats_5baselines_rasterpanels.py --input_dir outputs_baseline/
 """
 import argparse
 import re
 import sys
-import subprocess
 from pathlib import Path
 
 import numpy as np
@@ -15,12 +14,10 @@ import matplotlib as mpl
 import matplotlib.pyplot as plt
 from matplotlib import colors as mcolors
 from matplotlib import cm as mcm
-from PIL import Image
-
 from mpl_nimbus_roman import set_global_font
 
 
-MODELS = ["KNN", "SVM", "RF", "CNN", "LSTM"]
+MODELS = ["KNN", "RF"]
 CHEM_FORMULA_RE = re.compile(r"\b(?!PC\d+\b)(?=[A-Za-z0-9]*\d)(?:[A-Z][a-z]?\d*)+\b")
 CELL_ANNOTATION_FONT_SIZE = 10
 COLORBAR_TEXT_SIZE_DELTA_PT = 3
@@ -58,15 +55,11 @@ def fmt_formula(text: str, math_wrapped: bool | None = None) -> str:
     return CHEM_FORMULA_RE.sub(_format_token, s0)
 
 
-def format_chemical_formula(text: str) -> str:
-    return fmt_formula(text)
-
-
 def set_thick_axes(ax: plt.Axes) -> None:
     for spine in ax.spines.values():
-        spine.set_linewidth(3)
-    ax.tick_params(axis="both", which="major", width=3)
-    ax.tick_params(axis="both", which="minor", width=3)
+        spine.set_linewidth(1.8)
+    ax.tick_params(axis="both", which="major", width=1.8)
+    ax.tick_params(axis="both", which="minor", width=1.8)
 
 
 def apply_bold_text(ax: plt.Axes) -> None:
@@ -77,28 +70,16 @@ def apply_bold_text(ax: plt.Axes) -> None:
         tick.set_fontweight("bold")
     for text in ax.texts:
         text.set_fontweight("bold")
-    legend = ax.get_legend()
-    if legend is not None:
-        for txt in legend.get_texts():
-            txt.set_fontweight("bold")
-        title = legend.get_title()
-        if title is not None:
-            title.set_fontweight("bold")
-        frame = legend.get_frame()
-        if frame is not None and frame.get_visible():
-            frame.set_linewidth(3)
-
-
 def style_colorbar(cbar: mpl.colorbar.Colorbar) -> None:
-    cbar.outline.set_linewidth(3)
-    cbar.ax.tick_params(axis="both", which="major", width=3)
-    cbar.ax.tick_params(axis="both", which="minor", width=3)
+    cbar.outline.set_linewidth(1.8)
+    cbar.ax.tick_params(axis="both", which="major", width=1.8)
+    cbar.ax.tick_params(axis="both", which="minor", width=1.8)
     cbar.ax.yaxis.label.set_fontweight("bold")
     cbar.ax.xaxis.label.set_fontweight("bold")
     for tick in cbar.ax.get_xticklabels() + cbar.ax.get_yticklabels():
         tick.set_fontweight("bold")
     for spine in cbar.ax.spines.values():
-        spine.set_linewidth(3)
+        spine.set_linewidth(1.8)
 
 
 def _is_non_numeric_series(s: pd.Series) -> bool:
@@ -203,14 +184,7 @@ def normalize_rows_to_percent(M: np.ndarray, label: str) -> np.ndarray:
     return M
 
 
-def matrix_to_rgb_png(M: np.ndarray, norm, cmap, out_png: Path) -> None:
-    rgba = cmap(norm(M), bytes=True)  # uint8 RGBA
-    rgb = rgba[..., :3].copy()        # uint8 RGB
-    out_png.parent.mkdir(parents=True, exist_ok=True)
-    Image.fromarray(rgb, mode="RGB").save(out_png, format="PNG", compress_level=0)
-
-
-def plot_confmats_raster_panels(mats, labels_x, labels_y, tmp_pngs, out_pdf: Path, out_png: Path, norm, cmap):
+def plot_confmats_raster_panels(mats, labels_x, labels_y, out_png: Path, norm, cmap):
     n_classes = max(m.shape[0] for m in mats)
     w_each = max(2.8, 0.35 * n_classes + 1.0)
     h = max(2.6, 0.35 * n_classes + 1.0)
@@ -221,15 +195,14 @@ def plot_confmats_raster_panels(mats, labels_x, labels_y, tmp_pngs, out_pdf: Pat
     if len(mats) == 1:
         axes = [axes]
 
-    for idx, (ax, M, title, xlab, ylab, png_path) in enumerate(zip(axes, mats, MODELS, labels_x, labels_y, tmp_pngs)):
+    for idx, (ax, M, title, xlab, ylab) in enumerate(zip(axes, mats, MODELS, labels_x, labels_y)):
         ax.set_facecolor("white")
-        panel = np.asarray(Image.open(png_path))
-        ax.imshow(panel, interpolation="nearest", resample=False, origin="upper", aspect="equal")
+        ax.imshow(M, cmap=cmap, norm=norm, interpolation="nearest", resample=False, origin="upper", aspect="equal")
         ax.set_title(title, fontweight="bold")
         ax.set_xticks(np.arange(len(xlab)))
         ax.set_yticks(np.arange(len(ylab)))
-        ax.set_xticklabels([format_chemical_formula(str(label)) for label in xlab], rotation=45, ha="right")
-        ax.set_yticklabels([format_chemical_formula(str(label)) for label in ylab])
+        ax.set_xticklabels([fmt_formula(str(label)) for label in xlab], rotation=45, ha="right")
+        ax.set_yticklabels([fmt_formula(str(label)) for label in ylab])
         if idx > 0:
             ax.tick_params(labelleft=False)
         ax.xaxis.label.set_fontsize(ax.xaxis.label.get_fontsize() + 2)
@@ -244,7 +217,7 @@ def plot_confmats_raster_panels(mats, labels_x, labels_y, tmp_pngs, out_pdf: Pat
             for i in range(M.shape[0]):
                 for j in range(M.shape[1]):
                     val = M[i, j]
-                    color = "white" if val > 50.0 else "black"
+                    color = "black"
                     ax.text(
                         j,
                         i,
@@ -260,44 +233,43 @@ def plot_confmats_raster_panels(mats, labels_x, labels_y, tmp_pngs, out_pdf: Pat
 
     sm = mcm.ScalarMappable(norm=norm, cmap=cmap)
     sm.set_array([])
-    cbar = fig.colorbar(sm, ax=axes, location="right", pad=0.02)
-    cbar.set_label("Run % (row-normalized)", fontweight="bold")
+    # Match the colorbar to the eight heatmap channel rows, excluding labels.
+    fig.canvas.draw()
+    # Freeze the constrained layout so saving cannot move the heatmaps away
+    # from the manually positioned colorbar.
+    fig.set_layout_engine(None)
+    right_edge = max(ax.get_position().x1 for ax in axes)
+    heatmap_bounds = []
+    for ax, M in zip(axes, mats):
+        # imshow's data rectangle excludes any extra axes margins; use the
+        # displayed image extent so the colorbar covers channel rows only.
+        _, y0_data = ax.transData.transform((-0.5, M.shape[0] - 0.5))
+        _, y1_data = ax.transData.transform((M.shape[1] - 0.5, -0.5))
+        heatmap_bounds.append((y0_data / fig.bbox.height, y1_data / fig.bbox.height))
+    y0 = min(bounds[0] for bounds in heatmap_bounds)
+    y1 = max(bounds[1] for bounds in heatmap_bounds)
+    cbar_ax = fig.add_axes([right_edge + 0.025, y0, 0.035, y1 - y0])
+    cbar = fig.colorbar(sm, cax=cbar_ax)
+    cbar.set_label("Normalized Accuracy (%)", fontweight="bold", color="black", rotation=270, labelpad=8)
     cbar.ax.yaxis.label.set_fontsize(cbar.ax.yaxis.label.get_fontsize() + COLORBAR_TEXT_SIZE_DELTA_PT)
-    cbar.ax.set_facecolor("lightblue")
+    cbar.ax.set_facecolor("white")
     for tick in cbar.ax.get_yticklabels():
         tick.set_fontsize(tick.get_fontsize() + 1 + COLORBAR_TEXT_SIZE_DELTA_PT)
     style_colorbar(cbar)
+    fig.supxlabel("True Class", color="black", fontsize=14, y=-0.02)
+    fig.supylabel("Predicted Class", color="black", fontsize=14)
     for txt in fig.texts:
         txt.set_fontweight("bold")
 
-    out_pdf.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(out_pdf, format="pdf", dpi=600, bbox_inches="tight", transparent=False, facecolor="white")
-    if out_png is not None:
-        fig.savefig(out_png, format="png", dpi=600, bbox_inches="tight", transparent=False, facecolor="white")
+    out_png.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out_png, format="png", dpi=600, bbox_inches="tight", transparent=False, facecolor="white")
     plt.close(fig)
 
 
-def run_pdfimages(out_pdf: Path) -> None:
-    try:
-        result = subprocess.run(
-            ["pdfimages", "-list", str(out_pdf)],
-            check=False,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-        )
-        print("pdfimages -list output:")
-        print(result.stdout.strip())
-    except FileNotFoundError:
-        print("pdfimages not found; skipping embedded image report.")
-
-
 def main():
-    parser = argparse.ArgumentParser(description="Render raster-panel confusion matrices with vector text.")
+    parser = argparse.ArgumentParser(description="Render KNN and RF confusion matrices to PNG.")
     parser.add_argument("--input_dir", required=True, help="Root directory to search for confusion-matrix CSVs.")
-    parser.add_argument("--out_pdf", required=True, help="Output PDF path.")
-    parser.add_argument("--out_png", default=None, help="Optional output PNG path (600 dpi).")
-    parser.add_argument("--tmp_dir", default=None, help="Temporary directory for raster panel PNGs.")
+    parser.add_argument("--out_png", default="confmats_KNN_RF.png", help="Output PNG path (600 dpi).")
     args = parser.parse_args()
 
     input_dir = Path(args.input_dir)
@@ -305,14 +277,10 @@ def main():
         print(f"Input directory not found: {input_dir}", file=sys.stderr)
         sys.exit(1)
 
-    out_pdf = Path(args.out_pdf)
-    out_png = Path(args.out_png) if args.out_png else out_pdf.with_suffix(".png")
-    tmp_dir = Path(args.tmp_dir) if args.tmp_dir else out_pdf.parent / "tmp_confmat_panels"
-
+    out_png = Path(args.out_png)
     mats = []
     labels_x = []
     labels_y = []
-    tmp_pngs = []
 
     norm = mcolors.Normalize(vmin=0, vmax=100)
     cmap = mcolors.LinearSegmentedColormap.from_list("white_blue", ["#ffffff", "#0000ff"], N=256)
@@ -328,38 +296,21 @@ def main():
         M, xlab, ylab = load_confmat(path)
         M = normalize_rows_to_percent(M, model)
 
-        png_path = tmp_dir / f"panel_{model}.png"
-        matrix_to_rgb_png(M, norm, cmap, png_path)
-
         mats.append(M)
         labels_x.append(xlab)
         labels_y.append(ylab)
-        tmp_pngs.append(png_path)
 
-    plot_confmats_raster_panels(mats, labels_x, labels_y, tmp_pngs, out_pdf, out_png, norm, cmap)
+    plot_confmats_raster_panels(mats, labels_x, labels_y, out_png, norm, cmap)
 
-    if out_pdf.exists():
-        print(f"Saved PDF: {out_pdf} ({out_pdf.stat().st_size} bytes)")
-    else:
-        print(f"Saved PDF: {out_pdf}")
-    if out_png is not None:
-        if out_png.exists():
-            print(f"Saved PNG: {out_png} ({out_png.stat().st_size} bytes)")
-        else:
-            print(f"Saved PNG: {out_png}")
-
-    run_pdfimages(out_pdf)
+    print(f"Saved PNG: {out_png} ({out_png.stat().st_size} bytes)")
 
 
 if __name__ == "__main__":
     mpl.rcParams.update({
         "font.size": 9,
-        "pdf.fonttype": 42,
-        "ps.fonttype": 42,
         "savefig.bbox": "tight",
         "figure.facecolor": "white",
         "axes.facecolor": "white",
-        "pdf.compression": 0,
     })
     set_global_font()
     main()
