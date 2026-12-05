@@ -164,13 +164,13 @@ def plot_run_heatmap(fig, metrics, models, means, stds, cmap="viridis"):
             mean_val = data[i, j]
             std_val = std_data[i, j] if std_data is not None else np.nan
             if np.isnan(mean_val):
-                ax.text(j, i, "NA", ha="center", va="center", fontsize=14, fontweight="bold", color="black")
+                ax.text(j, i, "NA", ha="center", va="center", fontsize=15, fontweight="bold", color="black")
                 continue
             if not np.isnan(std_val):
-                ax.text(j, i - 0.12, f"{mean_val:.3f}", ha="center", va="center", fontsize=14, fontweight="bold", color="black")
-                ax.text(j, i + 0.18, f"±{std_val:.3f}", ha="center", va="center", fontsize=12, fontweight="bold", color="black")
+                ax.text(j, i - 0.12, f"{mean_val:.3f}", ha="center", va="center", fontsize=15, fontweight="bold", color="black")
+                ax.text(j, i + 0.18, f"±{std_val:.3f}", ha="center", va="center", fontsize=13, fontweight="bold", color="black")
             else:
-                ax.text(j, i, f"{mean_val:.3f}", ha="center", va="center", fontsize=14, fontweight="bold", color="black")
+                ax.text(j, i, f"{mean_val:.3f}", ha="center", va="center", fontsize=15, fontweight="bold", color="black")
 
     cbar = fig.colorbar(im, ax=ax, fraction=0.046, pad=0.02)
     cbar.set_label("Performance Score", fontsize=13, fontweight="bold", rotation=270, labelpad=22)
@@ -272,6 +272,7 @@ def main():
 
     set_global_font()
     df = load_and_validate(args.csv)
+    df = df[df["model"].astype(str).str.upper() != "KNN"].copy()
     metrics, std_map = detect_metrics(df)
     model_order = sort_models(df, metrics)
 
@@ -284,7 +285,7 @@ def main():
     # Figure sizing
     n_models = len(model_order)
     fig_width = max(9.5, 0.9 * len(metrics) * 2)
-    fig_height = max(6.0, 3.5 + 0.4 * n_models)
+    fig_height = 4.556  # Compensate for tight bounding-box cropping to match 2415 px at 600 dpi.
 
     plt.rcParams.update({
         "font.size": 13,

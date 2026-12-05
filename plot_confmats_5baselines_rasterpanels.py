@@ -217,7 +217,7 @@ def plot_confmats_raster_panels(mats, labels_x, labels_y, out_png: Path, norm, c
             for i in range(M.shape[0]):
                 for j in range(M.shape[1]):
                     val = M[i, j]
-                    color = "black"
+                    color = "white" if i == j else "black"
                     ax.text(
                         j,
                         i,
