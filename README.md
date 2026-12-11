@@ -26,7 +26,7 @@ pip install -r requirements.txt
 ```
 
 Notes:
-- Torch is only required if you enable deep models in `baseline_run_window_pipeline_rf.py`.
+- Install PyTorch before importing the classification pipeline, including for classical-only runs.
 - Many scripts use absolute default paths (see “Paths & data locations”). Override them or edit the constants for your environment.
 
 ## H2S concentration regression
@@ -42,7 +42,7 @@ Notes:
 ### Run
 
 ```bash
-python run_h2s_concentration_regression.py \
+python train/run_h2s_concentration_regression.py \
   --data_dir /path/to/h2s_txt \
   --out_dir /path/to/results_h2s_regression \
   --exposure_s 60 \
@@ -67,75 +67,33 @@ Outputs (written to `--out_dir`):
 
 ### Main H2S regression figure
 
-Once `baseline_comparison.csv` exists:
+Run `python fig_h2s_regression_main4.py` from the repository root to redraw the [log-concentration error plot](result/figures/fig_h2s_regression_main4_v3.png) from the [stored regression summary](data/baseline_comparison.csv).
 
-1. Update paths at the top of `fig_h2s_regression_main4.py` or place the CSV at the default location.
-2. Run:
+## Reproduce the classification results
 
-```bash
-python fig_h2s_regression_main4.py
-```
+The [metrics table](result/metrics_summary.csv) reports means and sample standard deviations across five stratified run-level shuffle splits. Each test split has one run per gas. Test runs can recur across splits. The CNN achieved run accuracy **0.8250 ± 0.0685** and macro-F1 **0.7708 ± 0.0859**. The [confusion matrices](result/) pool predictions across splits, with true classes in rows and predictions in columns.
 
-Outputs:
+![Run-level means and standard deviations for the five classifiers](result/figures/metrics_summary_viz.png)
 
-- `fig_h2s_regression_main4_v3.pdf`
-- `fig_h2s_regression_main4_v3.png`
-- `tab_h2s_main4.tex`
-- `summary_h2s_ranked.csv`
+The bundled input `data/all_gases_framewise.csv` contains timestamps (`time`), 16 sensor channels, gas labels (`gas_id` and `gas_name`), `run_id`, `t_exposure_start_ms`, and `t_exposure_end_ms`. The pipeline writes summary statistics, confusion matrices and common misclassifications to `--outdir`.
 
-## Multi-gas classification baselines
-
-### Expected input
-
-`baseline_run_window_pipeline_rf.py` expects a frame-wise CSV (e.g., `all_gases_framewise.csv`) with at least:
-
-- `time`
-- `16 sensor columns`
-- `gas_id`, `run_id`
-- `t_exposure_start_ms`, `t_exposure_end_ms`
-
-### Run
+Use Python 3.12.3 with the versions in `requirements.txt`. The reference run used Linux x86-64, PyTorch 2.14.1 on CPU with four threads, and seed 42. CPU kernels and library versions can affect training and early stopping. Run these commands from the repository root to keep new outputs separate from the published results.
 
 ```bash
-python baseline_run_window_pipeline_rf.py \
-  --csv /path/to/all_gases_framewise.csv \
-  --outdir outputs_baseline \
-  --phase_mode 3phase
+OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=1 python train/baseline_run_window_pipeline_rf.py \
+  --csv data/all_gases_framewise.csv --outdir outputs_baseline \
+  --phase_mode 3phase --seed 42 --device cpu
+python plot_metrics_summary.py --csv outputs_baseline/metrics_summary.csv \
+  --out_dir outputs_baseline --include-knn
+python plot_confmats_5baselines_rasterpanels.py --input_dir outputs_baseline \
+  --out_png outputs_baseline/confmats_KNN_RF.png
 ```
 
-Outputs:
+The classical models use six statistics per channel (96 features). The CNN and LSTM use resampled 253 × 16 sequences. The [CNN run confusion matrix](result/figures/confmat_CNN_run.png) has 33 correct predictions across 40 test appearances.
 
-- Console summary of mean±std metrics (window-level and run-level)
-- Confusion-matrix PNGs under `--outdir`
-- Metrics summary CSV (if enabled by your configuration)
+## Exposure fingerprints and PCA
 
-### Plotting summaries
-
-```bash
-python plot_metrics_summary.py \
-  --csv /path/to/metrics_summary.csv \
-  --out_dir /path/to/outputs_baseline
-```
-
-```bash
-python plot_confmats_5baselines_rasterpanels.py \
-  --input_dir /path/to/outputs_baseline \
-  --out_pdf confmats_panels.pdf
-```
-
-## Fingerprint + PCA figure
-
-`figure_fingerprint_pca.py` reads a frame-wise CSV and produces a fingerprint heatmap + PCA scatter. It uses hard-coded paths by default:
-
-- `DATA_PATH = /home/chunzhi/Desktop/nose/Network/all_gases_framewise.csv`
-- `OUTPUT_PNG = figure_fingerprint_pca.png`
-- `OUTPUT_PDF = figure_fingerprint_pca.pdf`
-
-Update the constants or place your CSV accordingly, then run:
-
-```bash
-python figure_fingerprint_pca.py
-```
+Run `python figure_fingerprint_pca.py` from the repository root. The [heatmap](result/figures/figure_fingerprint_pca.png) uses AUC, initial slope and saturation response (48 features). The script compares three standardized feature sets using the explained variance of PC1 and PC2 plus 0.25 times the silhouette coefficient computed with gas labels. The selected [PCA plot](result/figures/figure_pca_only.png) uses saturation response and AUC (32 features). PC1 and PC2 explain 84.03% and 12.02% of the variance. [PCA data](result/pca_scores.csv) include the selected features before standardization and both component scores for each run. These visualizations are separate from classifier training.
 
 ## Tools
 

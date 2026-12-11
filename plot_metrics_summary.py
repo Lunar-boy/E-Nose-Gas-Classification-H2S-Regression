@@ -266,13 +266,15 @@ def save_outputs(fig, out_dir: str):
 
 def main():
     parser = argparse.ArgumentParser(description="Plot Run-level metrics summary heatmap.")
-    parser.add_argument("--csv", default="/home/nate/Desktop/E-Nose-Gas-Classification-H2S-Regression/outputs_baseline//metrics_summary.csv")
-    parser.add_argument("--out_dir", default="/home/nate/Desktop/E-Nose-Gas-Classification-H2S-Regression/outputs_baseline/")
+    parser.add_argument("--csv", default="outputs_baseline/metrics_summary.csv")
+    parser.add_argument("--out_dir", default="outputs_baseline")
+    parser.add_argument("--include-knn", action="store_true", help="Show all five classifiers, including KNN.")
     args = parser.parse_args()
 
     set_global_font()
     df = load_and_validate(args.csv)
-    df = df[df["model"].astype(str).str.upper() != "KNN"].copy()
+    if not args.include_knn:
+        df = df[df["model"].astype(str).str.upper() != "KNN"].copy()
     metrics, std_map = detect_metrics(df)
     model_order = sort_models(df, metrics)
 

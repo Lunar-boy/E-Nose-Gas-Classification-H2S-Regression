@@ -17,7 +17,7 @@ from matplotlib.ticker import FormatStrFormatter
 from mpl_nimbus_roman import set_global_font
 
 
-CSV_PATH = "/home/nate/Desktop/E-Nose-Gas-Classification-H2S-Regression/data/baseline_comparison.csv"
+CSV_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "baseline_comparison.csv")
 OUT_PNG = "fig_h2s_regression_main4_v3.png"
 
 NAME_ABBREV = {
@@ -219,7 +219,7 @@ def main() -> None:
         if r2_min == r2_max:
             r2_min, r2_max = r2_min - 1e-6, r2_max + 1e-6
         r2_norm = colors.Normalize(vmin=r2_min, vmax=r2_max)
-        highlight_colors = cm.get_cmap("viridis")(r2_norm(r2_vals))
+        highlight_colors = matplotlib.colormaps["viridis"](r2_norm(r2_vals))
     ax.scatter(highlight_df["global_mae_log"], highlight_df["global_rmse_log"],
                s=128, color=highlight_colors, edgecolor="#333333", linewidth=0.4, zorder=3)
 
@@ -240,15 +240,15 @@ def main() -> None:
                     fontsize=22, fontweight="bold",
                     arrowprops=dict(arrowstyle="-", color="#444444", lw=0.4, shrinkA=0, shrinkB=2))
 
-    ax.set_xlabel("Mean Absolute Error", fontweight="bold")
-    ax.set_ylabel("Root Mean Square Error", fontweight="bold")
+    ax.set_xlabel("Mean Absolute Error (log$_{10}$ ppm)", fontweight="bold")
+    ax.set_ylabel("Root Mean Square Error (log$_{10}$ ppm)", fontweight="bold")
     ax.xaxis.set_major_formatter(FormatStrFormatter("%.1f"))
     ax.yaxis.set_major_formatter(FormatStrFormatter("%.1f"))
     ax.set_title(r"$\mathrm{H_2S}$ Concentration Prediction: MAE vs. RMSE", fontweight="bold", pad=12)
     style_axes(ax)
     apply_bold_text(ax)
     if r2_norm is not None:
-        mappable = cm.ScalarMappable(norm=r2_norm, cmap=cm.get_cmap("viridis"))
+        mappable = cm.ScalarMappable(norm=r2_norm, cmap=matplotlib.colormaps["viridis"])
         mappable.set_array([])
         cbar = fig.colorbar(mappable, ax=ax, fraction=0.046, pad=0.04)
         cbar.set_label(r"$\mathbf{R^2}$", fontweight="bold", fontsize=14, rotation=270, labelpad=14)

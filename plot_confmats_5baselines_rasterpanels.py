@@ -250,14 +250,14 @@ def plot_confmats_raster_panels(mats, labels_x, labels_y, out_png: Path, norm, c
     y1 = max(bounds[1] for bounds in heatmap_bounds)
     cbar_ax = fig.add_axes([right_edge + 0.025, y0, 0.035, y1 - y0])
     cbar = fig.colorbar(sm, cax=cbar_ax)
-    cbar.set_label("Normalized Accuracy (%)", fontweight="bold", color="black", rotation=270, labelpad=8)
+    cbar.set_label("Row Percentage (%)", fontweight="bold", color="black", rotation=270, labelpad=8)
     cbar.ax.yaxis.label.set_fontsize(cbar.ax.yaxis.label.get_fontsize() + COLORBAR_TEXT_SIZE_DELTA_PT)
     cbar.ax.set_facecolor("white")
     for tick in cbar.ax.get_yticklabels():
         tick.set_fontsize(tick.get_fontsize() + 1 + COLORBAR_TEXT_SIZE_DELTA_PT)
     style_colorbar(cbar)
-    fig.supxlabel("True Class", color="black", fontsize=14, y=-0.02)
-    fig.supylabel("Predicted Class", color="black", fontsize=14)
+    fig.supxlabel("Predicted Class", color="black", fontsize=14, y=-0.02)
+    fig.supylabel("True Class", color="black", fontsize=14)
     for txt in fig.texts:
         txt.set_fontweight("bold")
 

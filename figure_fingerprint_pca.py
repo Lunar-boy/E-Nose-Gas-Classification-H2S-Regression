@@ -3,6 +3,7 @@
 Generate fingerprint heatmap + lollipop strip and PCA scatter plot from run-level features.
 """
 import re
+from pathlib import Path
 from dataclasses import dataclass
 from typing import Dict, List, Tuple, Optional
 
@@ -24,7 +25,7 @@ except Exception:
     SKLEARN_AVAILABLE = False
 
 
-DATA_PATH = "/home/nate/Desktop/E-Nose-Gas-Classification-H2S-Regression/data/all_gases_framewise.csv"
+DATA_PATH = Path(__file__).resolve().parent / "data" / "all_gases_framewise.csv"
 OUTPUT_PNG = "figure_fingerprint_pca.png"
 OUTPUT_PDF = "figure_fingerprint_pca.pdf"
 OUTPUT_PCA_PNG = "figure_pca_only.png"
@@ -455,11 +456,15 @@ def main() -> None:
     ppm_values = ordered_df["ppm"].to_numpy()
 
     best = select_variant(run_df, sensors, run_df["gas_name"].to_numpy())
+    pc1, pc2 = 100 * best.pca.explained_variance_ratio_
     pca_df = run_df.copy()
     X_scaled = best.scaler.transform(pca_df[best.feature_names].to_numpy(dtype=float))
     X_pca = best.pca.transform(X_scaled)
     pca_df["PC1"] = X_pca[:, 0]
     pca_df["PC2"] = X_pca[:, 1]
+    pca_df[["run_id", "gas_name", "ppm", *best.feature_names, "PC1", "PC2"]].to_csv(
+        "pca_scores.csv", index=False
+    )
 
         # ============================================================
     # Standalone PCA figure
@@ -496,14 +501,14 @@ def main() -> None:
 
     # Axis labels
     ax_pca_only.set_xlabel(
-        "PC1(84.0%)",
+        f"PC1 ({pc1:.2f}%)",
         fontsize=37,
         fontweight="bold",
         labelpad=22
     )
 
     ax_pca_only.set_ylabel(
-        "PC2(12.0%)",
+        f"PC2 ({pc2:.2f}%)",
         fontsize=37,
         fontweight="bold",
         labelpad=20
@@ -625,7 +630,7 @@ def main() -> None:
         right=0.98,
         top=0.98,
         bottom=0.08,
-        hspace=0.10,
+        hspace=0.28,
     )
     top = mpl.gridspec.GridSpecFromSubplotSpec(
         2,
@@ -724,8 +729,8 @@ def main() -> None:
     ax_pca.axhline(0, color="0.7", lw=0.8, zorder=0)
     ax_pca.axvline(0, color="0.7", lw=0.8, zorder=0)
 
-    ax_pca.set_xlabel("PC1(84.0%)", fontweight="bold",fontsize=15)
-    ax_pca.set_ylabel("PC2(12.0%)", fontweight="bold",fontsize=15)
+    ax_pca.set_xlabel(f"PC1 ({pc1:.2f}%)", fontweight="bold",fontsize=15)
+    ax_pca.set_ylabel(f"PC2 ({pc2:.2f}%)", fontweight="bold",fontsize=15)
 
     # Legends
     gas_handles = [
@@ -743,7 +748,7 @@ def main() -> None:
     gas_legend = ax_pca.legend(
         handles=gas_handles,
         loc="upper center",
-        bbox_to_anchor=(0.5, 1.0),
+        bbox_to_anchor=(0.5, 1.17),
         ncol=min(8, max(1, len(gas_handles))),
         frameon=False,
         handletextpad=0.4,
@@ -760,7 +765,7 @@ def main() -> None:
     size_legend = ax_pca.legend(
         handles=size_handles,
         loc="lower center",
-        bbox_to_anchor=(0.5, -0.24),
+        bbox_to_anchor=(0.5, -0.37),
         ncol=len(size_levels),
         frameon=False,
         handletextpad=0.6,
