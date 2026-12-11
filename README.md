@@ -12,7 +12,7 @@ Most scripts are designed as standalone entry points that read CSV/text files an
 - `run_h2s_concentration_regression.py`: end-to-end H2S regression pipeline (feature extraction, LOCO + within-concentration evaluation, diagnostics, model artifacts).
 - `fig_h2s_regression_main4.py`: builds the main H2S regression figure (4 representative models) from `baseline_comparison.csv`.
 - `baseline_run_window_pipeline_rf.py`: run-level split, windowed augmentation, SVM/KNN/RF + optional CNN/LSTM baselines for multi-gas classification.
-- `figure_fingerprint_pca.py`: fingerprint heatmap + PCA scatter for run-level features.
+- `figure_fingerprint_pca.py` draws a fingerprint heatmap and a PCA or LDA scatter plot from run-level features.
 - `plot_metrics_summary.py`: publication-quality metrics summary heatmaps.
 - `plot_confmats_5baselines_rasterpanels.py`: rasterized confusion-matrix panels with vector text.
 - `tools/`: small data preparation and visualization utilities.
@@ -91,9 +91,24 @@ python plot_confmats_5baselines_rasterpanels.py --input_dir outputs_baseline \
 
 The classical models use six statistics per channel (96 features). The CNN and LSTM use resampled 253 × 16 sequences. The [CNN run confusion matrix](result/figures/confmat_CNN_run.png) has 33 correct predictions across 40 test appearances.
 
-## Exposure fingerprints and PCA
+## Exposure fingerprints, PCA and LDA
 
-Run `python figure_fingerprint_pca.py` from the repository root. The [heatmap](result/figures/figure_fingerprint_pca.png) uses AUC, initial slope and saturation response (48 features). The script compares three standardized feature sets using the explained variance of PC1 and PC2 plus 0.25 times the silhouette coefficient computed with gas labels. The selected [PCA plot](result/figures/figure_pca_only.png) uses saturation response and AUC (32 features). PC1 and PC2 explain 84.03% and 12.02% of the variance. [PCA data](result/pca_scores.csv) include the selected features before standardization and both component scores for each run. These visualizations are separate from classifier training.
+Run either command from the repository root. Each writes PNG and PDF figures to `result/figures/` and a score table to `result/`. Use `--csv` to change the input or `--out-dir` to save a separate run. Install Nimbus Roman to match the published figures.
+
+```bash
+python tools/postporcess/figure_fingerprint_pca.py --method pca
+python tools/postporcess/figure_fingerprint_pca.py --method lda
+```
+
+The [heatmap](result/figures/figure_fingerprint_pca.png) uses AUC, initial slope and saturation response (48 features). The script compares three standardized feature sets using the explained variance of PC1 and PC2 plus 0.25 times the silhouette coefficient computed with gas labels. The selected [PCA plot](result/figures/figure_pca_only.png) uses saturation response and AUC (32 features). PC1 and PC2 explain 84.03% and 12.02% of the variance. [PCA data](result/pca_scores.csv) include the selected features before standardization and both component scores for each run.
+
+The [LDA plot](result/figures/figure_lda_only.png) and [combined figure](result/figures/figure_fingerprint_lda.png) use the same colors for gas types and marker sizes for concentrations in ppm. Linear discriminant analysis uses the same 32 standardized features as the published PCA plot and fits all 40 runs using gas type as the class label. LD1 and LD2 account for 94.53% and 5.02% of the discriminative variance. These percentages describe the fitted projection and do not measure predictive accuracy. Some points overlap. The [LDA table](result/lda_scores.csv) lists every run, its unscaled features and its two scores.
+
+### Exposure and recovery with shrinkage LDA
+
+Run `python tools/postporcess/figure_shrinkage_lda.py` to recreate the [standalone plot](figure/figure_shrinkage_lda_only.png), [vector PDF](figure/figure_shrinkage_lda_only.pdf) and [run scores](figure/shrinkage_lda_scores.csv). The plot follows the layout of `figure/figure_pca_only.pdf`.
+
+Each run uses the first 10 seconds of exposure as a reference. For each sensor, the script computes the relative change in mean resistance over 10–20, 25–35, 50–60, 60–70, 90–100 and 165–175 seconds after exposure begins. It L2-normalizes each 96-element response vector, standardizes each feature across runs and fits LDA with automatic shrinkage and the eigenvalue solver. The two reported ratios sum to more than 100% on this dataset, so the axes show LD1 and LD2 without percentages.
 
 ## Tools
 

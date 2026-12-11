@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """
-Generate fingerprint heatmap + lollipop strip and PCA scatter plot from run-level features.
+Generate fingerprint heatmap + lollipop strip and PCA or LDA scatter plot from run-level features.
 """
+import argparse
 import re
 from pathlib import Path
 from dataclasses import dataclass
@@ -25,11 +26,8 @@ except Exception:
     SKLEARN_AVAILABLE = False
 
 
-DATA_PATH = Path(__file__).resolve().parent / "data" / "all_gases_framewise.csv"
-OUTPUT_PNG = "figure_fingerprint_pca.png"
-OUTPUT_PDF = "figure_fingerprint_pca.pdf"
-OUTPUT_PCA_PNG = "figure_pca_only.png"
-OUTPUT_PCA_PDF = "figure_pca_only.pdf"
+ROOT = Path(__file__).resolve().parents[2]
+DATA_PATH = ROOT / "data" / "all_gases_framewise.csv"
 
 BASE_GAS_COLORS = {
     "NO": "#0000F0",
@@ -268,6 +266,10 @@ def get_gas_colors(unique_gases: List[str]) -> Dict[str, str]:
     return colors
 
 
+def saturation_auc_columns(sensors: List[str]) -> List[str]:
+    return [f"{stat}_{sensor}" for stat in ("sat", "auc") for sensor in sensors]
+
+
 def select_variant(
     run_df: pd.DataFrame,
     sensors: List[str],
@@ -285,10 +287,7 @@ def select_variant(
             + [f"auc_{s}" for s in sensors]
             + [f"slope_{s}" for s in sensors]
         ),
-        "sat+auc": (
-            [f"sat_{s}" for s in sensors]
-            + [f"auc_{s}" for s in sensors]
-        ),
+        "sat+auc": saturation_auc_columns(sensors),
     }
 
     best: Optional[VariantResult] = None
@@ -407,7 +406,33 @@ def style_colorbar(cbar: mpl.colorbar.Colorbar) -> None:
         spine.set_linewidth(3)
 
 
-def main() -> None:
+def project_runs(
+    run_df: pd.DataFrame, sensors: List[str], method: str
+) -> Tuple[pd.DataFrame, Tuple[str, str], np.ndarray]:
+    """Return one row per run, with unscaled inputs and the two projection scores."""
+    labels = run_df["gas_name"].to_numpy()
+    if method == "lda":
+        from sklearn.discriminant_analysis import LinearDiscriminantAnalysis
+
+        # Match the published PCA inputs. Concentration only controls marker size.
+        columns = saturation_auc_columns(sensors)
+        features = StandardScaler().fit_transform(run_df[columns].to_numpy(dtype=float))
+        model = LinearDiscriminantAnalysis(n_components=2, solver="svd")
+        scores = model.fit_transform(features, labels)
+        axes = ("LD1", "LD2")
+    else:
+        best = select_variant(run_df, sensors, labels)
+        columns = best.feature_names
+        model = best.pca
+        scores = model.transform(best.features)
+        axes = ("PC1", "PC2")
+
+    result = run_df[["run_id", "gas_name", "ppm", *columns]].copy()
+    result[list(axes)] = scores
+    return result, axes, model.explained_variance_ratio_
+
+
+def configure_plot_style() -> None:
     mpl.rcParams.update(
         {
             "figure.dpi": 150,
@@ -424,7 +449,189 @@ def main() -> None:
     )
     set_global_font()
 
-    df = pd.read_csv(DATA_PATH)
+
+def save_standalone_projection(
+    projection: pd.DataFrame,
+    axes: Tuple[str, str],
+    axis_labels: Tuple[str, str],
+    gas_order: List[str],
+    gas_colors: Dict[str, str],
+    standalone: Path,
+    extra_em: float = 0.0,
+    *,
+    integer_y_ticks: bool = False,
+) -> None:
+    """Save a gas projection using the standalone PCA layout."""
+    x_col, y_col = axes
+    x_label, y_label = axis_labels
+    # Standalone scatter plot
+    fig_only, ax_only = plt.subplots(figsize=(22, 13))
+
+    # Scatter plot
+    for gas in gas_order:
+        subset = projection[projection["gas_name"] == gas]
+
+        ax_only.scatter(
+            subset[x_col],
+            subset[y_col],
+            s=[5 * size_for_ppm(v) for v in subset["ppm"]],
+            c=gas_colors.get(gas, "#333333"),
+            alpha=0.75,
+            edgecolor="none",
+            label=gas,
+        )
+
+    # Zero reference lines
+    ax_only.axhline(
+        0,
+        color="0.7",
+        lw=0.8,
+        zorder=0,
+    )
+    ax_only.axvline(
+        0,
+        color="0.7",
+        lw=0.8,
+        zorder=0,
+    )
+
+    # Axis labels
+    ax_only.set_xlabel(
+        x_label,
+        fontsize=37,
+        fontweight="bold",
+        labelpad=22
+    )
+
+    ax_only.set_ylabel(
+        y_label,
+        fontsize=37,
+        fontweight="bold",
+        labelpad=20
+    )
+
+    # Gas legend
+    gas_handles_only = [
+        Line2D(
+            [0],
+            [0],
+            marker="o",
+            linestyle="",
+            color=gas_colors[g],
+            label=format_chemical_formula(g),
+            markersize=14,
+        )
+        for g in gas_order
+    ]
+
+    gas_legend_only = ax_only.legend(
+        handles=gas_handles_only,
+        loc="lower center",
+        bbox_to_anchor=(0.5, 0.98),
+        ncol=min(8, len(gas_handles_only)),
+        frameon=False,
+        fontsize=30,
+        handletextpad=0.4,
+        columnspacing=1.2,
+    )
+
+    ax_only.add_artist(gas_legend_only)
+    gas_legend_only.set_in_layout(True)
+    # ppm-size legend
+    size_levels = [1, 5, 10, 20, 50]
+
+    size_handles_only = [
+        plt.scatter(
+            [],
+            [],
+            s=4*size_for_ppm(v),
+            color="0.5",
+            alpha=0.7,
+            label=str(v),
+        )
+        for v in size_levels
+    ]
+
+    size_legend_only = ax_only.legend(
+        handles=size_handles_only,
+        loc="lower center",
+        bbox_to_anchor=(0.5, -0.35),
+        ncol=len(size_levels),
+        frameon=False,
+        fontsize=35,
+        handletextpad=0.6,
+        columnspacing=1.2,
+    )
+
+    # Border
+    for spine in ax_only.spines.values():
+        spine.set_linewidth(5)
+        spine.set_color("0.2")
+
+    # Ticks
+    ax_only.tick_params(
+        axis="both",
+        which="major",
+        width=5,
+        length=10,
+        labelsize=36,
+        pad=11,
+    )
+
+    if integer_y_ticks:
+        ax_only.yaxis.set_major_locator(mpl.ticker.MultipleLocator(2))
+
+    # Bold tick labels
+    for label in (
+        ax_only.get_xticklabels()
+        + ax_only.get_yticklabels()
+    ):
+        label.set_fontweight("bold")
+
+    # Bold legends
+    for legend in [gas_legend_only, size_legend_only]:
+        for text in legend.get_texts():
+            text.set_fontweight("bold")
+
+    # Give the bottom legend enough room
+    fig_only.subplots_adjust(
+        left=0.12 + extra_em * 36 / (72 * fig_only.get_figwidth()),
+        right=0.97,
+        top=0.82,
+        bottom=0.3,
+    )
+
+    fig_only.savefig(
+        standalone.with_suffix(".png"),
+        dpi=300,
+        bbox_inches="tight",
+        bbox_extra_artists=(gas_legend_only, size_legend_only),
+    )
+
+    fig_only.savefig(
+        standalone.with_suffix(".pdf"),
+        bbox_inches="tight",
+        bbox_extra_artists=(gas_legend_only, size_legend_only),
+    )
+
+    plt.close(fig_only)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--method", choices=("pca", "lda"), default="pca")
+    parser.add_argument("--csv", type=Path, default=DATA_PATH)
+    parser.add_argument("--out-dir", type=Path, default=ROOT / "result")
+    args = parser.parse_args()
+    method = args.method
+    figures = args.out_dir / "figures"
+    figures.mkdir(parents=True, exist_ok=True)
+    standalone = figures / f"figure_{method}_only"
+    combined = figures / f"figure_fingerprint_{method}"
+
+    configure_plot_style()
+
+    df = pd.read_csv(args.csv)
     sensors = [c for c in df.columns if re.match(r"s\d{2}$", c)]
     sensors = sorted(sensors)
 
@@ -450,175 +657,27 @@ def main() -> None:
 
     heat_z, _ = build_heatmap_matrix(run_df, sensors, ordered_run_ids)
 
-    # Prepare PCA selection
     ordered_df = run_df.set_index("run_id").loc[ordered_run_ids].reset_index()
     gas_labels = ordered_df["gas_name"].to_numpy()
     ppm_values = ordered_df["ppm"].to_numpy()
 
-    best = select_variant(run_df, sensors, run_df["gas_name"].to_numpy())
-    pc1, pc2 = 100 * best.pca.explained_variance_ratio_
-    pca_df = run_df.copy()
-    X_scaled = best.scaler.transform(pca_df[best.feature_names].to_numpy(dtype=float))
-    X_pca = best.pca.transform(X_scaled)
-    pca_df["PC1"] = X_pca[:, 0]
-    pca_df["PC2"] = X_pca[:, 1]
-    pca_df[["run_id", "gas_name", "ppm", *best.feature_names, "PC1", "PC2"]].to_csv(
-        "pca_scores.csv", index=False
+    projection, (x_col, y_col), ratios = project_runs(run_df, sensors, method)
+    projection.to_csv(args.out_dir / f"{method}_scores.csv", index=False)
+    x_label = f"{x_col} ({ratios[0]:.2%})"
+    y_label = f"{y_col} ({ratios[1]:.2%})"
+    print(f"{len(projection)} runs, {len(gas_order)} gases | {x_label}, {y_label}")
+
+    # Reserve half an em per extra digit in the y ticks (e.g. −100 vs −2).
+    # This keeps tight exports the same width as the reference PCA figures.
+    extra_digits = max(0, len(str(int(projection[y_col].abs().max()))) - 1)
+    extra_em = extra_digits * 0.5
+
+    save_standalone_projection(
+        projection, (x_col, y_col), (x_label, y_label), gas_order, gas_colors, standalone, extra_em
     )
-
-        # ============================================================
-    # Standalone PCA figure
-    # ============================================================
-    fig_pca, ax_pca_only = plt.subplots(figsize=(22, 13))
-
-    # PCA scatter
-    for gas in gas_order:
-        subset = pca_df[pca_df["gas_name"] == gas]
-
-        ax_pca_only.scatter(
-            subset["PC1"],
-            subset["PC2"],
-            s=[5 * size_for_ppm(v) for v in subset["ppm"]],
-            c=gas_colors.get(gas, "#333333"),
-            alpha=0.75,
-            edgecolor="none",
-            label=gas,
-        )
-
-    # Zero reference lines
-    ax_pca_only.axhline(
-        0,
-        color="0.7",
-        lw=0.8,
-        zorder=0,
-    )
-    ax_pca_only.axvline(
-        0,
-        color="0.7",
-        lw=0.8,
-        zorder=0,
-    )
-
-    # Axis labels
-    ax_pca_only.set_xlabel(
-        f"PC1 ({pc1:.2f}%)",
-        fontsize=37,
-        fontweight="bold",
-        labelpad=22
-    )
-
-    ax_pca_only.set_ylabel(
-        f"PC2 ({pc2:.2f}%)",
-        fontsize=37,
-        fontweight="bold",
-        labelpad=20
-    )
-
-    # Gas legend
-    gas_handles_only = [
-        Line2D(
-            [0],
-            [0],
-            marker="o",
-            linestyle="",
-            color=gas_colors[g],
-            label=format_chemical_formula(g),
-            markersize=14,
-        )
-        for g in gas_order
-    ]
-
-    gas_legend_only = ax_pca_only.legend(
-        handles=gas_handles_only,
-        loc="lower center",
-        bbox_to_anchor=(0.5, 0.98),
-        ncol=min(8, len(gas_handles_only)),
-        frameon=False,
-        fontsize=30,
-        handletextpad=0.4,
-        columnspacing=1.2,
-    )
-
-    ax_pca_only.add_artist(gas_legend_only)
-    gas_legend_only.set_in_layout(True)
-    # ppm-size legend
-    size_levels = [1, 5, 10, 20, 50]
-
-    size_handles_only = [
-        plt.scatter(
-            [],
-            [],
-            s=4*size_for_ppm(v),
-            color="0.5",
-            alpha=0.7,
-            label=str(v),
-        )
-        for v in size_levels
-    ]
-
-    size_legend_only = ax_pca_only.legend(
-        handles=size_handles_only,
-        loc="lower center",
-        bbox_to_anchor=(0.5, -0.35),
-        ncol=len(size_levels),
-        frameon=False,
-        fontsize=35,
-        handletextpad=0.6,
-        columnspacing=1.2,
-    )
-
-    # PCA border
-    for spine in ax_pca_only.spines.values():
-        spine.set_linewidth(5)
-        spine.set_color("0.2")
-
-    # PCA ticks
-    ax_pca_only.tick_params(
-        axis="both",
-        which="major",
-        width=5,
-        length=10,
-        labelsize=36,
-        pad=11,
-    )
-
-    # Bold tick labels
-    for label in (
-        ax_pca_only.get_xticklabels()
-        + ax_pca_only.get_yticklabels()
-    ):
-        label.set_fontweight("bold")
-
-    # Bold legends
-    for legend in [gas_legend_only, size_legend_only]:
-        for text in legend.get_texts():
-            text.set_fontweight("bold")
-
-    # Give the bottom legend enough room
-    fig_pca.subplots_adjust(
-        left=0.12,
-        right=0.97,
-        top=0.82 ,
-        bottom=0.3,
-    )
-
-    fig_pca.savefig(
-        OUTPUT_PCA_PNG,
-        dpi=300,
-        bbox_inches="tight",
-        bbox_extra_artists=(gas_legend_only, size_legend_only),
-    )
-
-    fig_pca.savefig(
-        OUTPUT_PCA_PDF,
-        bbox_inches="tight",
-        bbox_extra_artists=(gas_legend_only, size_legend_only),
-    )
-
-    plt.close(fig_pca)
 
     # Use the same ordering for plotting
-    pca_df = pca_df.set_index("run_id").loc[ordered_run_ids].reset_index()
+    projection = projection.set_index("run_id").loc[ordered_run_ids].reset_index()
 
     # Figure layout
     fig = plt.figure(figsize=(12.5, 8.5), constrained_layout=False)
@@ -626,7 +685,7 @@ def main() -> None:
         2,
         1,
         height_ratios=[1.15, 1.0],
-        left=0.08,
+        left=0.08 + extra_em * 14 / (72 * fig.get_figwidth()),
         right=0.98,
         top=0.98,
         bottom=0.08,
@@ -646,13 +705,13 @@ def main() -> None:
     ax_cbar = fig.add_subplot(top[0, 1])
     ax_lolli = fig.add_subplot(top[1, 0], sharex=ax_heat)
     ax_lolli.set_xlim(ax_heat.get_xlim())
-    ax_pca = fig.add_subplot(outer[1])
+    ax_projection = fig.add_subplot(outer[1])
 
     pos_a = ax_heat.get_position()
-    pos_b = ax_pca.get_position()
-    x_label = pos_a.x0 - 0.02
-    fig.text(x_label, pos_a.y1 + 0.005, "(a)", ha="right", va="bottom", fontsize=11, fontweight="bold")
-    fig.text(x_label, pos_b.y1 + 0.005, "(b)", ha="right", va="bottom", fontsize=11, fontweight="bold")
+    pos_b = ax_projection.get_position()
+    panel_x = pos_a.x0 - 0.02
+    fig.text(panel_x, pos_a.y1 + 0.005, "(a)", ha="right", va="bottom", fontsize=11, fontweight="bold")
+    fig.text(panel_x, pos_b.y1 + 0.005, "(b)", ha="right", va="bottom", fontsize=11, fontweight="bold")
 
     cmap = build_colormap()
     im = ax_heat.imshow(
@@ -713,12 +772,12 @@ def main() -> None:
     ax_lolli.set_yticks([0, 10, 20, 50])
     ax_lolli.set_xticks([])
 
-    # PCA scatter
+    # Scatter plot
     for gas in gas_order:
-        subset = pca_df[pca_df["gas_name"] == gas]
-        ax_pca.scatter(
-            subset["PC1"],
-            subset["PC2"],
+        subset = projection[projection["gas_name"] == gas]
+        ax_projection.scatter(
+            subset[x_col],
+            subset[y_col],
             s=[size_for_ppm(v) for v in subset["ppm"]],
             c=gas_colors.get(gas, "#333333"),
             alpha=0.75,
@@ -726,11 +785,11 @@ def main() -> None:
             label=gas,
         )
 
-    ax_pca.axhline(0, color="0.7", lw=0.8, zorder=0)
-    ax_pca.axvline(0, color="0.7", lw=0.8, zorder=0)
+    ax_projection.axhline(0, color="0.7", lw=0.8, zorder=0)
+    ax_projection.axvline(0, color="0.7", lw=0.8, zorder=0)
 
-    ax_pca.set_xlabel(f"PC1 ({pc1:.2f}%)", fontweight="bold",fontsize=15)
-    ax_pca.set_ylabel(f"PC2 ({pc2:.2f}%)", fontweight="bold",fontsize=15)
+    ax_projection.set_xlabel(x_label, fontweight="bold",fontsize=15)
+    ax_projection.set_ylabel(y_label, fontweight="bold",fontsize=15)
 
     # Legends
     gas_handles = [
@@ -745,7 +804,7 @@ def main() -> None:
         )
         for g in gas_order
     ]
-    gas_legend = ax_pca.legend(
+    gas_legend = ax_projection.legend(
         handles=gas_handles,
         loc="upper center",
         bbox_to_anchor=(0.5, 1.17),
@@ -755,14 +814,14 @@ def main() -> None:
         columnspacing=1.2,
         fontsize=14,
     )
-    ax_pca.add_artist(gas_legend)
+    ax_projection.add_artist(gas_legend)
 
     size_levels = [1, 5, 10, 20, 50]
     size_handles = [
         plt.scatter([], [], s=size_for_ppm(v), color="0.5", alpha=0.7, label=str(v))
         for v in size_levels
     ]
-    size_legend = ax_pca.legend(
+    size_legend = ax_projection.legend(
         handles=size_handles,
         loc="lower center",
         bbox_to_anchor=(0.5, -0.37),
@@ -776,11 +835,11 @@ def main() -> None:
     for ax in [ax_heat, ax_lolli, ax_cbar]:
         set_thick_axes(ax)
         apply_bold_text(ax)
-    for spine in ax_pca.spines.values():
+    for spine in ax_projection.spines.values():
         spine.set_linewidth(5)
         spine.set_color("0.2")
 
-    ax_pca.tick_params(
+    ax_projection.tick_params(
         axis="both",
         which="major",
         width=3,
@@ -788,12 +847,12 @@ def main() -> None:
         labelsize=14,
     )
 
-    ax_pca.tick_params(
+    ax_projection.tick_params(
         axis="both",
         which="minor",
         width=3
     )
-    apply_bold_text(ax_pca)
+    apply_bold_text(ax_projection)
 
     for txt in fig.texts:
         txt.set_fontweight("bold")
@@ -810,9 +869,10 @@ def main() -> None:
         if frame is not None and frame.get_visible():
             frame.set_linewidth(3)
 
-    fig.savefig(OUTPUT_PNG, dpi=300, bbox_inches="tight")
-    fig.savefig(OUTPUT_PDF, dpi=300, bbox_inches="tight")
-    print(f"Saved {OUTPUT_PNG} and {OUTPUT_PDF}")
+    fig.savefig(combined.with_suffix(".png"), dpi=300, bbox_inches="tight")
+    fig.savefig(combined.with_suffix(".pdf"), dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    print(f"Saved {standalone} and {combined} as PNG and PDF")
 
 
 if __name__ == "__main__":

@@ -24,8 +24,16 @@ tmp_confmat_panels/
 1.pdf
 1.png
 figure
+!/figure/
+/figure/*
 outputs_baseline
 *tex
 *png
 *csv
+!result/figures/figure_lda_only.png
+!result/figures/figure_fingerprint_lda.png
+!result/lda_scores.csv
+!/figure/figure_shrinkage_lda_only.png
+!/figure/figure_shrinkage_lda_only.pdf
+!/figure/shrinkage_lda_scores.csv
 
