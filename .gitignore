@@ -37,3 +37,5 @@ outputs_baseline
 !/figure/figure_shrinkage_lda_only.pdf
 !/figure/shrinkage_lda_scores.csv
 
+!/E_Nose_Rewritten.tex
+!/result/reference/*.csv

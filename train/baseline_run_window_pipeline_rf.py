@@ -32,7 +32,7 @@ import argparse
 import os
 import random
 from dataclasses import dataclass
-from typing import Dict, List, Tuple, Optional
+from typing import Dict, List, Tuple, Optional, Literal
 
 import numpy as np
 import pandas as pd
@@ -643,7 +643,14 @@ def pick_val_runs(train_run_ids: List, runs_df: pd.DataFrame, label_col: str, ru
 # Main evaluation
 # -----------------------------
 def run_pipeline(csv_path: str, outdir: str, cfg: Config) -> None:
-    df = pd.read_csv(csv_path)
+    print(f"[INFO] CSV: {csv_path}")
+    evaluate_frames(pd.read_csv(csv_path), outdir, cfg)
+
+
+def evaluate_frames(df: pd.DataFrame, outdir: str, cfg: Config, *,
+                    reference_only: Optional[Literal["window", "run"]] = None,
+                    save_plots: bool = True) -> pd.DataFrame:
+    """Evaluate prepared frames. Reference-only frames must be constant within each run."""
     time_col, run_col, label_col, sensor_cols = detect_columns(df)
 
     # Consistent class order (use gas_id if available)
@@ -659,13 +666,16 @@ def run_pipeline(csv_path: str, outdir: str, cfg: Config) -> None:
     window_ms = int(cfg.window_sec * 1000)
     n_steps = cfg.n_steps if cfg.n_steps is not None else infer_n_steps(df, time_col, run_col, window_ms)
 
-    print(f"[INFO] CSV: {csv_path}")
     print(f"[INFO] Detected columns: time={time_col}, run={run_col}, label={label_col}, sensors={len(sensor_cols)}")
     print(f"[INFO] Runs: {runs_df.shape[0]}, Classes: {len(classes)} => {classes}")
     print(f"[INFO] Window: {cfg.window_sec:.1f}s, Stride: {cfg.stride_sec:.1f}s, phase_mode={cfg.phase_mode}, n_steps={n_steps}")
 
     ensure_outdir(outdir)
 
+    if reference_only == "run" and cfg.use_deep:
+        raise ValueError("A single vector per run is supported for classical models only.")
+    if reference_only and (df.groupby(run_col)[sensor_cols].nunique() != 1).any().any():
+        raise ValueError("Reference-only inputs require one constant value per run and sensor.")
     splits = stratified_run_splits(runs_df[[run_col, label_col]], label_col, run_col, cfg)
 
     # Storage
@@ -680,23 +690,36 @@ def run_pipeline(csv_path: str, outdir: str, cfg: Config) -> None:
 
     device = infer_device(cfg)
 
+    evaluated_splits = []
     for split_i, (train_runs, test_runs) in enumerate(splits, start=1):
         # Add a small validation set for deep models (run-level to avoid leakage)
         tr_runs, val_runs = pick_val_runs(train_runs, runs_df[[run_col, label_col]], label_col, run_col, seed=cfg.seed + split_i, val_per_class=1)
 
-        Xtr, ytr, rtr = windows_from_runs(df, tr_runs, time_col, sensor_cols, label_col, run_col, cfg, n_steps)
-        Xva, yva, rva = windows_from_runs(df, val_runs, time_col, sensor_cols, label_col, run_col, cfg, n_steps)
-        Xte, yte, rte = windows_from_runs(df, test_runs, time_col, sensor_cols, label_col, run_col, cfg, n_steps)
+        if reference_only == "run":
+            # Use one 16-channel vector per run, preserving the original partition order.
+            values = df.drop_duplicates(run_col).set_index(run_col)
+            Xtr = values.loc[tr_runs, sensor_cols].to_numpy(dtype=np.float32)[:, None, :]
+            Xte = values.loc[test_runs, sensor_cols].to_numpy(dtype=np.float32)[:, None, :]
+            ytr = values.loc[tr_runs, label_col].to_numpy()
+            yte = values.loc[test_runs, label_col].to_numpy()
+            rte = np.asarray(test_runs)
+        else:
+            Xtr, ytr, rtr = windows_from_runs(df, tr_runs, time_col, sensor_cols, label_col, run_col, cfg, n_steps)
+            Xva, yva, rva = windows_from_runs(df, val_runs, time_col, sensor_cols, label_col, run_col, cfg, n_steps)
+            Xte, yte, rte = windows_from_runs(df, test_runs, time_col, sensor_cols, label_col, run_col, cfg, n_steps)
 
         if len(yte) == 0 or len(ytr) == 0:
             print(f"[WARN] Split {split_i}: empty windows (train={len(ytr)}, test={len(yte)}). Skipping.")
             continue
 
+        evaluated_splits.append(split_i)
+
         # -----------------
         # Classical models
         # -----------------
-        Ftr = ts_stats_features(Xtr)
-        Fte = ts_stats_features(Xte)
+        # Skip redundant statistics on constant trajectories in the reference control.
+        Ftr = Xtr[:, 0, :] if reference_only else ts_stats_features(Xtr)
+        Fte = Xte[:, 0, :] if reference_only else ts_stats_features(Xte)
 
         test_run_ids = np.unique(rte)
 
@@ -884,6 +907,15 @@ def run_pipeline(csv_path: str, outdir: str, cfg: Config) -> None:
     summary_csv = os.path.join(outdir, "metrics_summary.csv")
     summary_df.to_csv(summary_csv, index=False)
 
+    split_rows = [
+        {"split": i, "model": model, **metrics}
+        for model in models
+        for i, metrics in zip(evaluated_splits, metrics_run[model])
+    ]
+    pd.DataFrame(split_rows).to_csv(os.path.join(outdir, "run_metrics_by_split.csv"), index=False)
+    if not save_plots:
+        return summary_df
+
     # Confusion matrices
     for m in models:
         win_prefix = os.path.join(outdir, f"confmat_{m}_window")
@@ -898,6 +930,7 @@ def run_pipeline(csv_path: str, outdir: str, cfg: Config) -> None:
 
     print(f"\n[INFO] Saved summary: {summary_csv}")
     print(f"[INFO] Saved confusion matrices to: {outdir}/confmat_*")
+    return summary_df
 
 
 def build_argparser() -> argparse.ArgumentParser:

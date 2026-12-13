@@ -1,0 +1,509 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[margin=23mm]{geometry}
+\usepackage{amsmath,amssymb,booktabs,tabularx,array}
+\usepackage{graphicx}
+\usepackage[version=4]{mhchem}
+\usepackage[hidelinks]{hyperref}
+\usepackage{microtype}
+\usepackage{cite}
+\newcommand{\MAE}{\mathrm{MAE}}
+\newcommand{\RMSE}{\mathrm{RMSE}}
+\newcommand{\ppm}{\mathrm{ppm}}
+\newcommand{\std}{\operatorname{std}}
+\newcommand{\mean}{\operatorname{mean}}
+
+
+\date{}
+\begin{document}
+
+\section{Data Preprocessing}
+\label{sec:preprocessing}
+\subsection{Data acquisition and task definition}
+Each measurement is represented as a multivariate resistance time series
+\begin{equation}
+    \mathcal{X}_r=\{(t_{r,j},\mathbf{R}_{r,j})\}_{j=1}^{n_r},
+    \qquad \mathbf{R}_{r,j}\in\mathbb{R}^{16},
+\end{equation}
+where $r$ denotes a measurement run or cycle, $t_{r,j}$ is a timestamp, and $\mathbf{R}_{r,j}$ contains the resistance measurements of the 16 sensor channels. The two datasets are summarized in Table~\ref{tab:data}.
+
+\begin{table}[htbp]
+\centering
+\caption{Measurement protocols and supervised learning tasks.}
+\label{tab:data}
+\small
+\begin{tabularx}{\linewidth}{@{}lXX@{}}
+\toprule
+Property & Gas classification & \ce{H2S} regression \\
+\midrule
+Gas species & \ce{C2H6O}, \ce{H2}, \ce{H2S}, \ce{NH3}, \ce{NO}, \ce{NO2}, \ce{PH3}, \ce{SO2} & \ce{H2S} \\
+Concentrations (ppm) & 1, 5, 10, 20, 50 & 1, 5, 10, 20, 50 \\
+Measurement units & 40 runs (8 gases $\times$ 5 concentrations) & 50 cycles (5 concentrations $\times$ 10 repetitions) \\
+Exposure duration & 60 s & 60 s \\
+Recovery/purge duration & Approximately 120 s & 120 s \\
+Sampling interval & Approximately 0.12 s & Approximately 0.109 s (median) \\
+Prediction target & Gas identity & $\log_{10}(c/\ppm)$ \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+For gas classification, each run is associated with a gas label $y_r\in\{1,\ldots,8\}$. For regression, each cycle is associated with a positive concentration $c_r$, and the target is its base-10 logarithm, $z_r=\log_{10}(c_r/\ppm)$.
+
+\subsection{Timestamp normalization and run segmentation}
+The raw classification files are standardized to a common schema consisting of a timestamp in milliseconds and resistance channels \texttt{s01}--\texttt{s16}. Redundant leading zeros in timestamp fields are removed before numeric parsing. The preprocessing pipeline supports removal of an initial pre-flush interval and trimming of recordings to a target duration of 900 s per gas file when the recording exceeds this duration.
+
+Using the exposure duration $\tau_{\mathrm{exp}}=60\,\mathrm{s}$ and purge duration $\tau_{\mathrm{purge}}=120\,\mathrm{s}$, the nominal cycle duration is $\tau_{\mathrm{cyc}}=180\,\mathrm{s}$. After expressing all timestamps in a consistent unit, the cycle index associated with a timestamp $t$ is
+\begin{equation}
+    i(t)=\left\lfloor\frac{t-t_0}{\tau_{\mathrm{cyc}}}\right\rfloor,
+\end{equation}
+where $t_0$ is the recording start time specified by the protocol or inferred from the timestamps. The exposure boundaries of cycle $i$ are
+\begin{equation}
+    t_s^{(i)}=t_0+i\tau_{\mathrm{cyc}},\qquad
+    t_e^{(i)}=t_s^{(i)}+\tau_{\mathrm{exp}}.
+\end{equation}
+Each gas has a single recording file containing five consecutive runs, one per concentration. We combine the eight files into a frame-wise dataset and retain the gas identity, run identifier (including concentration), and exposure boundaries. In the regression dataset, each concentration-specific file is segmented into ten consecutive exposure--purge cycles.
+
+\subsection{Phase-aligned windowing and temporal resampling}
+The classification pipeline divides each run into three protocol-aligned segments: exposure, early desorption, and mid desorption. With timestamps expressed in seconds, these segments are
+\begin{align}
+    \mathcal{P}_1&=[t_s,t_e],\\
+    \mathcal{P}_2&=[t_e,t_e+60],\\
+    \mathcal{P}_3&=[t_e+60,t_e+120].
+\end{align}
+Within each segment $[a,b]$, windows of length $L=30\,\mathrm{s}$ are extracted at a stride of $\delta=10\,\mathrm{s}$:
+\begin{equation}
+    W_{r,m}=\mathcal{X}_r\big|_{[a+m\delta,\,a+m\delta+L]},
+    \quad m=0,\ldots,\left\lfloor\frac{b-a-L}{\delta}\right\rfloor.
+\end{equation}
+We clip each phase to the available timestamps before windowing. Each complete phase provides four windows, giving up to 12 windows per run. After clipping and discarding windows with fewer than ten samples, 39 runs retain ten windows each and one run retains eleven. Each window inherits the label and identifier of its parent run.
+
+To standardize the temporal resolution and input dimensions across windows, the resistance trajectory of each sensor channel is resampled onto a uniform grid of $T$ points using linear interpolation. The median sampling interval gives $T=253$. This procedure approximately preserves the original sampling rate while producing a fixed-size window representation $\mathbf{X}_{r,m} \in \mathbb{R}^{T \times 16}$. Regression uses complete cycles rather than sliding windows, preserving the exposure and purge stages for cycle-level feature extraction.
+
+\section{Feature Extraction}
+\label{sec:features}
+\subsection{Exposure-level response fingerprints}
+\label{sec:fingerprints}
+We measure time $t$ in seconds from exposure onset. The segmented classification data contain no pre-exposure samples within a run. Using the end of the preceding purge would exclude the first run in each file and make subsequent runs depend on the previous cycle. We therefore use the same within-run reference for all 40 runs. For sensor $k$ in run $r$, we define
+\begin{equation}
+    R^0_{r,k}(w)=\mean_{0\leq t\leq w} R_{r,k}(t),\qquad
+    R^0_{r,k}=R^0_{r,k}(10),\qquad
+    q_{r,k}(t)=R_{r,k}(t)-R^0_{r,k}.
+\end{equation}
+Averaging over 10~s gives 84--92 samples per run and reduces the influence of individual readings. The sensors begin responding during these 10~s, so $R^0$ includes part of the response. For a monotonic change in resistance, this post-onset reference underestimates the magnitude of the relative response compared with a pre-exposure baseline. Appendix~\ref{app:sensitivity} compares 2, 5, and 10~s references. All three start at exposure onset, so the bias relative to clean air remains unknown.
+
+We compute four descriptors of $q_{r,k}$ per channel. The initial slope is the least-squares slope over 0--10~s. The area under the curve (AUC) is the trapezoidal integral over 0--60~s. The saturation response is the mean over 50--60~s, and the maximum response is the largest value over 0--60~s.
+
+The fingerprint heatmap shows the AUC, initial slope, and saturation response for all 16 channels (48 features). For principal component analysis (PCA), we compare three sets of features standardized across the 40 runs. The first two sets pair AUC and initial slope with either saturation response or maximum response. The third uses only AUC and saturation response.
+
+We select the projection that maximizes $v_1+v_2+0.25s$, where $v_i$ is the fraction of variance explained by component $i$ and $s$ is the mean silhouette coefficient computed from gas labels in the two-dimensional projection. The selected 32 features (AUC and saturation response) yield 84.03\% and 12.02\% explained variance for PC1 and PC2, respectively. Gas labels thus inform the choice of visualization. The classifiers use the separate window-level inputs described below.
+
+\subsection{Exploratory data analysis with shrinkage LDA}
+\label{sec:shrinkage-lda}
+We use a supervised projection, linear discriminant analysis (LDA), to visualize exposure and recovery in the recorded runs. For each run, we average the original resistance measurements over six intervals $I_j$ measured from exposure onset. The first three cover exposure (10--20, 25--35, and 50--60~s) and the last three cover recovery (60--70, 90--100, and 165--175~s). Using the first 10~s of exposure as the reference defined in Section~\ref{sec:fingerprints}, we compute the relative response of sensor $k$ in interval $I_j$ as
+\begin{equation}
+    d_{r,j,k} =
+    \frac{\mean_{t\in I_j} R_{r,k}(t)-R^0_{r,k}}{R^0_{r,k}},
+    \qquad j=1,\ldots,6,\quad k=1,\ldots,16.
+\end{equation}
+
+Concatenating the 16 sensor responses in chronological order across the six intervals gives one vector $\mathbf{d}_r\in\mathbb{R}^{96}$ per run. To reduce the influence of overall response magnitude, we divide each vector by its Euclidean norm. We then standardize each feature across the 40 runs to zero mean and unit variance, yielding $\mathbf{x}_r$.
+
+With 96 features and only five runs per gas, the empirical within-class covariance matrix is singular. We therefore use scikit-learn's LDA eigenvalue solver with automatic Ledoit--Wolf shrinkage~\cite{ledoit2004}. The solver estimates the shrinkage intensity separately for the total covariance $\widehat{\Sigma}_T$ and each gas-specific covariance $\widehat{\Sigma}_g$. Each estimate uses locally standardized features and is then rescaled to the units of $\mathbf{x}_r$. Because the eight classes are equally frequent, the solver pools their covariances with equal weights and solves
+\begin{equation}
+    \widehat{\Sigma}_W=\frac{1}{8}\sum_{g=1}^{8}\widehat{\Sigma}_g,
+    \qquad
+    (\widehat{\Sigma}_T-\widehat{\Sigma}_W)\mathbf{w}_i
+    =\lambda_i\widehat{\Sigma}_W\mathbf{w}_i.
+\end{equation}
+We retain the eigenvectors $\mathbf{w}_1$ and $\mathbf{w}_2$ associated with the two largest eigenvalues. The coordinates of run $r$ in Figure~\ref{fig:shrinkage-lda} are $(\mathbf{w}_1^\top\mathbf{x}_r,\mathbf{w}_2^\top\mathbf{x}_r)$. All 40 runs and their gas labels enter the fit. Concentration controls marker size only.
+
+The fitted display places some \ce{C2H6O} and \ce{NH3} runs close together, whereas the \ce{H2} runs lie farther from these groups. The axes were chosen using the same labels shown in the figure, with 96 inputs and only 40 observations. Apparent separation can therefore reflect the fit to these observations or differences between files. It provides no independent evidence of gas selectivity or predictive accuracy on new runs. The classifiers in Section~\ref{sec:validation} use separate inputs and never receive the LDA scores.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{figure/figure_shrinkage_lda_only.png}
+\caption{Exploratory shrinkage LDA fitted to all 40 plotted runs. Colors show the gas labels used to fit the axes. Marker area increases with concentration (ppm).}
+\label{fig:shrinkage-lda}
+\end{figure}
+
+\subsection{Window-level classification features}
+For the main comparison we use raw resistance without subtracting or dividing by a run-specific reference. Let $x_{j,k}$ denote the interpolated resistance of channel $k$ at grid position $j$, with normalized grid time $u_j=(j-1)/(T-1)$. The mean and least-squares temporal slope are defined by
+\begin{align}
+    \mu_k &= \frac{1}{T}\sum_{j=1}^{T}x_{j,k},\\
+    \beta_k &= \frac{\sum_{j=1}^{T}(u_j-\bar u)(x_{j,k}-\mu_k)}
+    {\sum_{j=1}^{T}(u_j-\bar u)^2}.
+\end{align}
+Together with the standard deviation, minimum, maximum, and endpoint difference, these quantities define the channel-wise feature vector
+\begin{equation}
+    \boldsymbol{\phi}_k=\big[\mu_k,\,\std(x_{:,k}),\,\min_j x_{j,k},\,
+    \max_j x_{j,k},\,x_{T,k}-x_{1,k},\,\beta_k\big].
+\end{equation}
+Grouping the descriptors by statistic across channels yields
+\begin{equation}
+    \mathbf{f}_{r,m}=[\mu_1,\ldots,\mu_{16},\ldots,\beta_1,\ldots,\beta_{16}]
+    \in\mathbb{R}^{96}.
+\end{equation}
+The window mean, minimum, and maximum retain absolute resistance levels. The convolutional and recurrent models receive the full resampled $T\times16$ resistance tensor. Standardization across training windows preserves differences in level between runs. Appendix~\ref{app:ablation} compares these inputs with relative responses and with the reference values alone.
+
+\subsection{Cycle-level features for concentration regression}
+For sensor channel $k$ in cycle $r$, the reference resistance $B_{r,k}$ is defined as the mean resistance during the final 10 s of the purge stage. Let $\bar R^{\mathrm{exp}}_{r,k}$ and $R^{\mathrm{exp,max}}_{r,k}$ denote the mean and maximum resistance during exposure. Representative amplitude features are
+\begin{align}
+    \Delta R_{r,k} &= \bar R^{\mathrm{exp}}_{r,k}-B_{r,k},\\
+    \Delta R^{\max}_{r,k} &= R^{\mathrm{exp,max}}_{r,k}-B_{r,k},\\
+    \widetilde R_{r,k} &= \frac{\Delta R_{r,k}}{B_{r,k}+\epsilon},\\
+    \ell_{r,k} &= \log\!\left(\frac{\bar R^{\mathrm{exp}}_{r,k}+\epsilon}{B_{r,k}+\epsilon}\right),
+\end{align}
+where $\epsilon$ is a small numerical stabilizer. The exposure minimum, mean, and maximum are also retained.
+
+Temporal descriptors include onset slope over the first 10 s of exposure, late-exposure slope over the last 10 s of exposure, and recovery slope over the first 10 s of purge. Baseline-relative AUC features are computed separately for exposure and purge:
+\begin{equation}
+    A_{r,k}^{(p)}=\int_{\mathcal{I}^{(p)}_r}
+    \big(R_{r,k}(t)-B_{r,k}\big)\,\mathrm{d}t,
+    \quad p\in\{\mathrm{exp},\mathrm{purge}\}.
+\end{equation}
+Baseline drift is represented by the difference between the current and preceding cycle baselines, $B_{r,k}-B_{r-1,k}$.
+
+Cross-channel aggregates (mean, median, and standard deviation) supplement the per-channel descriptors. The combined representation contains approximately 400 predictors per cycle.
+
+\section{Model Training}
+\label{sec:training}
+\subsection{Gas classification}
+Five models are evaluated to compare local similarity, kernel-based discrimination, tree ensembles, and temporal representation learning. The statistical representation is used by $k$-nearest neighbors (KNN), support vector machine (SVM), and random forest (RF), whereas the one-dimensional convolutional neural network (1D-CNN) and long short-term memory network (LSTM) use the resampled sequences directly \cite{cover1967,cortes1995,breiman2001,fawaz2019,hochreiter1997}.
+
+\begin{table}[htbp]
+\centering
+\caption{Classifier configurations used in the experiments.}
+\label{tab:models}
+\small
+\begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}p{28mm}X@{}}
+\toprule
+Model & Input & Configuration \\
+\midrule
+KNN & 96 features & $k=7$; standardized features \\
+SVM & 96 features & RBF kernel; $C=10$; \texttt{gamma=scale}; balanced class weights; standardized features \\
+RF & 96 features & 500 trees; \texttt{max\_features=sqrt}; balanced subsample class weights \\
+1D-CNN & $T\times16$ tensor & Three temporal convolutional layers with batch normalization and ReLU; global pooling; linear classification head \\
+LSTM & $T\times16$ tensor & Single recurrent layer; hidden dimension 128; linear classification head \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+KNN and SVM inputs are standardized using feature-wise means and standard deviations estimated from training windows. For neural networks, channel-wise statistics are estimated across all time steps and windows in the training partition. The standardized value of an input feature is
+\begin{equation}
+    \widetilde x=\frac{x-\mu_{\mathrm{train}}}{\sigma_{\mathrm{train}}+\epsilon}.
+\end{equation}
+
+Both neural networks are optimized using AdamW with a learning rate of $10^{-3}$, weight decay of $10^{-4}$, and batch size of 64. Training is performed for at most 40 epochs, with early stopping based on validation accuracy and a patience of seven epochs. Inverse-frequency class weights are estimated from the training windows and used in the classification loss.
+
+\subsection{Concentration regression}
+The regression models learn a function $g_\theta$ mapping cycle-level descriptors $\mathbf{v}_r$ to the log concentration:
+\begin{equation}
+    \widehat z_r=g_\theta(\mathbf{v}_r),\qquad
+    \widehat c_r=10^{\widehat z_r}\,\ppm.
+\end{equation}
+The logarithmic target represents concentration changes on a multiplicative scale over the range from 1 to 50 ppm.
+
+Three reference estimators are considered: a constant predictor equal to the training-fold mean log concentration, a scalar log--log calibration model, and a monotonic isotonic calibration model \cite{ayer1955}. The multivariate regressors comprise ridge regression, elastic net, support vector regression (SVR), random forest, and histogram-based gradient boosting (HGB) \cite{hoerl1970,zou2005,smola2004,breiman2001,friedman2001}. The experimental protocol also describes a calibration-residual ridge estimator that adds a learned residual correction to the scalar calibration prediction.
+
+For each regression fold, missing-value imputation, applicable feature scaling, calibration, and model fitting are carried out using the training partition. The fitted transformations are subsequently applied to the held-out cycles.
+
+\section{Validation}
+\label{sec:validation}
+\subsection{Run-level classification evaluation}
+We use five repeated stratified run-level shuffle splits for gas classification. In each repeat, we shuffle the five runs within each gas and hold out one for testing (20\%). From the four remaining runs per gas we randomly reserve one for validation. This leaves 24 training, eight validation, and eight test runs. All five classifiers fit on the same 24 training runs. Only the neural networks use the validation runs for early stopping. All windows of a run stay in one partition within a repeat~\cite{roberts2017}.
+
+Each repeat draws from the full set of runs. Unlike five-fold cross-validation, this procedure allows the same run to appear in multiple test sets. The 40 test appearances cover 27 distinct runs. The reported sample standard deviations describe variation across these splits. They do not measure uncertainty from five independent test sets. Because each gas comes from one file, every test run shares its recording file with training runs. This design evaluates prediction within the recorded files and cannot isolate gas identity from file-specific resistance levels or drift.
+
+Window predictions are combined to obtain one gas prediction per measurement run. For KNN and SVM, the run prediction is obtained by majority voting:
+\begin{equation}
+    \widehat y_r=\arg\max_{k\in\{1,\ldots,8\}}
+    \sum_{m\in\mathcal{W}_r}\mathbb{I}(\widehat y_{r,m}=k),
+\end{equation}
+where $\mathcal{W}_r$ denotes the set of windows belonging to run $r$. For RF, CNN, and LSTM, class probabilities are averaged over the windows:
+\begin{equation}
+    \widehat y_r=\arg\max_{k\in\{1,\ldots, 8\}}\frac{1}{|\mathcal{W}_r|}
+    \sum_{m\in\mathcal{W}_r}p_{r,m}(k).
+\end{equation}
+Accuracy and macro-averaged precision, recall, and F1 are computed at both window and run levels. The macro-F1 score assigns equal weight to all eight gas classes:
+\begin{equation}
+    F_{1,\mathrm{macro}}=\frac{1}{8}\sum_{k=1}^{8}
+    \frac{2P_kQ_k}{P_k+Q_k},
+\end{equation}
+where $P_k$ and $Q_k$ denote class-specific precision and recall, respectively.
+
+\begin{table}[htbp]
+\centering
+\caption{Raw-resistance classification over five repeated stratified run-level shuffle splits (mean $\pm$ sample standard deviation). Precision, recall, and F1 are macro-averaged.}
+\label{tab:classification}
+\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}llcccc@{}}
+\toprule
+Level & Model & Accuracy & Precision & Recall & F1 \\
+\midrule
+Window & KNN & $0.9351\pm0.0555$ & $0.9487\pm0.0378$ & $0.9355\pm0.0558$ & $0.9318\pm0.0623$ \\
+ & RF & $0.9750\pm0.0559$ & $0.9589\pm0.0918$ & $0.9750\pm0.0559$ & $0.9653\pm0.0777$ \\
+ & SVM & $0.7977\pm0.1112$ & $0.7603\pm0.1532$ & $0.7977\pm0.1112$ & $0.7557\pm0.1448$ \\
+ & CNN & $0.8279\pm0.0564$ & $0.7641\pm0.0604$ & $0.8280\pm0.0564$ & $0.7783\pm0.0662$ \\
+ & LSTM & $0.7057\pm0.0474$ & $0.6378\pm0.0316$ & $0.7075\pm0.0481$ & $0.6395\pm0.0549$ \\
+\midrule
+Run & KNN & $\mathbf{0.9750}\pm0.0559$ & $0.9625\pm0.0839$ & $0.9750\pm0.0559$ & $\mathbf{0.9667}\pm0.0745$ \\
+ & RF & $\mathbf{0.9750}\pm0.0559$ & $0.9625\pm0.0839$ & $0.9750\pm0.0559$ & $\mathbf{0.9667}\pm0.0745$ \\
+ & SVM & $0.7750\pm0.1046$ & $0.6875\pm0.1374$ & $0.7750\pm0.1046$ & $0.7125\pm0.1296$ \\
+ & CNN & $0.8250\pm0.0685$ & $0.7458\pm0.0925$ & $0.8250\pm0.0685$ & $0.7708\pm0.0859$ \\
+ & LSTM & $0.7000\pm0.0685$ & $0.5917\pm0.1027$ & $0.7000\pm0.0685$ & $0.6208\pm0.0913$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Classification results}
+Table~\ref{tab:classification} shows that KNN and RF achieve the highest run-level accuracy (0.9750) and macro-F1 (0.9667). KNN benefits from run aggregation, increasing its mean accuracy from 0.9351 to 0.9750, while RF maintains an accuracy of 0.9750 at both evaluation levels. The CNN ranks third in run-level accuracy (0.8250) and macro-F1 (0.7708). SVM and LSTM achieve run-level accuracies of 0.7750 and 0.7000, respectively.
+
+Across the 40 test appearances, KNN and RF each classify 39 correctly. Each misses one of the five \ce{NO} appearances, giving a pooled \ce{NO} recall of 0.80. At the window level, prominent errors include \ce{NO2} predicted as \ce{PH3} by KNN, and \ce{NO} predicted as \ce{NH3} or \ce{C2H6O} by RF. The SVM, CNN, and LSTM exhibit more frequent confusions among \ce{NO2}, \ce{PH3}, and \ce{SO2}.
+
+Absolute resistance carries substantial information about the labels in these files (Appendix~\ref{app:ablation}). With relative responses, mean accuracy falls to 0.6500 for KNN and 0.8250 for RF. RF correctly classifies all 40 test appearances using only the 16 reference resistances, even with one vector per training run. The present design cannot separate file-specific offsets from early gas responses or establish performance on independent recordings.
+
+\subsection{Grouped concentration regression evaluation}
+Concentration regression is evaluated with ten-fold cross-validation grouped by the repetition index. In fold $j$, the $j$th cycle from each of the five concentration levels is held out, resulting in 45 training cycles and five test cycles. Predictions from all ten folds are concatenated to obtain one out-of-fold prediction for each of the 50 cycles. This protocol measures repeatability of concentration estimation at the five measured dose levels.
+
+Let $c_i$ and $\widehat c_i$ denote the true and predicted concentrations, and let $z_i=\log_{10}(c_i/\ppm)$ and $\widehat z_i=\log_{10}(\widehat c_i/\ppm)$. Errors in concentration and log space are calculated as
+\begin{align}
+    \MAE_{\ppm} &= \frac{1}{N}\sum_{i=1}^{N}|c_i-\widehat c_i|,\\
+    \RMSE_{\ppm} &= \sqrt{\frac{1}{N}\sum_{i=1}^{N}(c_i-\widehat c_i)^2},\\
+    \MAE_{\log} &= \frac{1}{N}\sum_{i=1}^{N}|z_i-\widehat z_i|,\\
+    \RMSE_{\log} &= \sqrt{\frac{1}{N}\sum_{i=1}^{N}(z_i-\widehat z_i)^2},
+\end{align}
+with $N=50$. The reported coefficient of determination $R^2$ and Spearman rank correlation $\rho$ complement the error metrics. To characterize large prediction errors, the median, 95th percentile, and maximum of $e_i=|z_i-\widehat z_i|$ are evaluated for the two best-performing tree-based models.
+
+\begin{table}[htbp]
+\centering
+\caption{Global \ce{H2S} regression performance from
+pooled out-of-fold predictions. Bold indicates the
+best value in each metric. A dash denotes an
+unavailable score.}
+\label{tab:regression}
+\small
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+Model
+& $\MAE_{\ppm}$
+& $\RMSE_{\ppm}$
+& $\MAE_{\log}$
+& $\RMSE_{\log}$
+& $R^2$
+& $\rho$ \\
+\midrule
+Constant
+& 13.06 & 19.53 & 0.472 & 0.575 & $-0.233$ & -- \\
+Scalar calibration
+& 61.72 & 229.17 & 0.439 & 0.597 & $-168.767$ & 0.658 \\
+Isotonic calibration
+& 9.74 & 14.55 & 0.312 & 0.397 & 0.316 & 0.632 \\
+Ridge
+& 7.94 & 13.98 & 0.262 & 0.464 & 0.368 & 0.853 \\
+Calibration-residual ridge
+& 6.84 & 10.65 & 0.264 & 0.394 & 0.633 & 0.808 \\
+Elastic net
+& 5.52 & 10.09 & 0.224 & 0.358 & 0.671 & 0.867 \\
+SVR
+& 5.37 & 9.80 & 0.195 & 0.299 & 0.689 & 0.902 \\
+HGB
+& \textbf{1.76} & 8.14 & \textbf{0.051}
+& 0.250 & 0.786 & 0.893 \\
+RF
+& 2.53 & \textbf{5.96} & 0.056
+& \textbf{0.103} & \textbf{0.885} & \textbf{0.960} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Concentration regression results}
+Table~\ref{tab:regression} summarizes the concentration estimation performance. HGB achieves the lowest mean absolute error in both concentration (1.76 ppm) and log space (0.051). RF achieves the lowest root mean squared errors (5.96 ppm and 0.103 in log space), the highest reported $R^2$ (0.885), and the strongest rank correlation ($\rho=0.960$). The results indicate that nonlinear tree ensembles exploit the concentration-dependent structure of the cycle-level descriptors more effectively than the evaluated linear models and scalar calibration methods.
+
+\begin{table}[htbp]
+\centering
+\caption{Mean absolute log-concentration error
+by measured dose. Bold indicates the lowest
+error in each column.}
+\label{tab:dose}
+\small
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+Model & Overall & 1 ppm & 5 ppm
+& 10 ppm & 20 ppm & 50 ppm \\
+\midrule
+Constant
+& 0.472 & 0.940 & 0.241 & 0.060 & 0.361 & 0.759 \\
+Scalar calibration
+& 0.439 & 0.191 & 0.225 & 0.460 & 0.757 & 0.561 \\
+Isotonic calibration
+& 0.312 & 0.236 & 0.238 & 0.307 & 0.510 & 0.269 \\
+Ridge
+& 0.262 & 0.458 & 0.165 & 0.205 & 0.193 & 0.288 \\
+Calibration-residual ridge
+& 0.264 & 0.456 & 0.160 & 0.177 & 0.348 & 0.178 \\
+Elastic net
+& 0.224 & 0.365 & 0.192 & 0.197 & 0.126 & 0.237 \\
+SVR
+& 0.195 & 0.411 & 0.130 & 0.074 & 0.151 & 0.208 \\
+HGB
+& \textbf{0.051} & \textbf{0.001} & \textbf{0.002}
+& 0.038 & \textbf{0.003} & 0.210 \\
+RF
+& 0.056 & 0.030 & 0.060 & \textbf{0.025}
+& 0.068 & \textbf{0.096} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The per-concentration results in Table~\ref{tab:dose} reveal distinct error profiles for RF and HGB. HGB achieves low average log errors at 1, 5, and 20 ppm, but its error increases to 0.210 at 50 ppm. RF exhibits a more uniform error profile across the five concentrations, with per-dose log MAE ranging from 0.025 to 0.096.
+
+\begin{table}[htbp]
+\centering
+\caption{Distribution of absolute log-concentration errors for the two leading regressors.}
+\label{tab:tails}
+\small
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Model & Median & 95th percentile & Maximum & $\RMSE_{\log}$ \\
+\midrule
+HGB & \textbf{0.0007} & \textbf{0.183} & 1.699 & 0.250 \\
+RF & 0.0233 & 0.316 & \textbf{0.351} & \textbf{0.103} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:tails} further differentiates the two models: HGB produces a lower median and 95th-percentile absolute log error, whereas RF produces a lower maximum error and log RMSE. The maximum HGB log error of 1.699 corresponds to a concentration ratio of approximately $10^{1.699}\approx50$. Thus, HGB achieves high accuracy for most cycles, while RF provides a smaller observed worst-case deviation.
+
+\clearpage
+\subsection{Reproducibility}
+We reproduced the classification results on CPU with four PyTorch threads using Python 3.12.3, NumPy 2.4.6, SciPy 1.18.1, pandas 3.0.3, scikit-learn 1.9.1, and PyTorch 2.14.1. With base seed 42 and repeat index $i=1,\ldots,5$, the shuffle seeds are $42+1000+i-1$ for test selection and $42+i$ for validation selection. The RF, CNN, and LSTM seeds are $42+i$ plus 50000, 10000, and 20000, respectively. We use the weights from the epoch with the highest validation-window accuracy. All supplementary classification experiments reuse these splits and seeds.
+
+The \href{https://github.com/Lunar-boy/E-Nose-Gas-Classification-H2S-Regression}{\texttt{Lunar-boy/E-Nose-Gas-Classification-H2S-Regression}} repository on GitHub provides the data, scripts, dependency versions, classification metrics, confusion matrices, and regression summary.
+
+To reproduce Appendix~\ref{app:sensitivity}, run \path{tools/postporcess/reference_sensitivity.py} for response magnitudes and projection distances. Run \texttt{train/reference\_experiments.py} for both classification comparisons and the check using one reference vector per run in Appendix~\ref{app:ablation}.
+
+\begingroup\small
+\begin{thebibliography}{99}
+\setlength{\itemsep}{2pt}
+
+\bibitem{ledoit2004} O. Ledoit and M. Wolf, \href{https://doi.org/10.1016/S0047-259X(03)00096-4}{A well-conditioned estimator for large-dimensional covariance matrices}, \emph{Journal of Multivariate Analysis}, 88(2), 365--411, 2004.
+\bibitem{cover1967} T. Cover and P. Hart, Nearest neighbor pattern classification, \emph{IEEE Transactions on Information Theory}, 13(1), 21--27, 1967.
+\bibitem{cortes1995} C. Cortes and V. Vapnik, Support-vector networks, \emph{Machine Learning}, 20(3), 273--297, 1995.
+\bibitem{breiman2001} L. Breiman, Random forests, \emph{Machine Learning}, 45(1), 5--32, 2001.
+\bibitem{fawaz2019} H. I. Fawaz et al., Deep learning for time series classification: a review, \emph{Data Mining and Knowledge Discovery}, 33(4), 917--963, 2019.
+\bibitem{hochreiter1997} S. Hochreiter and J. Schmidhuber, Long short-term memory, \emph{Neural Computation}, 9(8), 1735--1780, 1997.
+\bibitem{ayer1955} M. Ayer et al., An empirical distribution function for sampling with incomplete information, \emph{The Annals of Mathematical Statistics}, 641--647, 1955.
+\bibitem{hoerl1970} A. E. Hoerl and R. W. Kennard, Ridge regression: biased estimation for nonorthogonal problems, \emph{Technometrics}, 12(1), 55--67, 1970.
+\bibitem{zou2005} H. Zou and T. Hastie, Regularization and variable selection via the elastic net, \emph{Journal of the Royal Statistical Society: Series B}, 67(2), 301--320, 2005.
+\bibitem{smola2004} A. J. Smola and B. Sch\"olkopf, A tutorial on support vector regression, \emph{Statistics and Computing}, 14(3), 199--222, 2004.
+\bibitem{friedman2001} J. H. Friedman, Greedy function approximation: a gradient boosting machine, \emph{The Annals of Statistics}, 1189--1232, 2001.
+\bibitem{roberts2017} D. R. Roberts et al., Cross-validation strategies for data with temporal, spatial, hierarchical, or phylogenetic structure, \emph{Ecography}, 40(8), 913--929, 2017.
+\end{thebibliography}
+\endgroup
+\clearpage
+\appendix
+\section{Sensitivity to the post-onset reference window}
+\label{app:sensitivity}
+We varied only the endpoint $w$ of the reference interval $[0,w]$ in seconds. For each of the 40 runs and 16 channels we recomputed the relative responses $d_{r,j,k}(w)$ from Section~\ref{sec:shrinkage-lda} using $R^0_{r,k}(w)$. We kept all six measurement intervals fixed. The late-exposure magnitude is
+\begin{equation}
+    M_{r,k}(w)=100\left|\frac{\mean_{50\le t\le60}R_{r,k}(t)-R^0_{r,k}(w)}
+                                      {R^0_{r,k}(w)}\right|.
+\end{equation}
+The absolute value prevents increasing and decreasing responses from cancelling. We summarize $M$ over 640 run--channel pairs and $100|d_{r,j,k}(w)|$ over all 3,840 interval measurements before normalization. We also refit the exploratory LDA at each $w$ and compare the ranks of the 780 pairwise Euclidean distances in the two-dimensional plots with those at 10~s.
+
+\begin{table}[htbp]
+\centering
+\caption{Response magnitudes and fitted LDA geometry. Sample counts are per run. $\rho$ is the descriptive Spearman correlation of distances with the 10~s display.}
+\label{tab:response}
+\small
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+Reference & Samples & Mean $M$ (\%) & Median $M$ (\%) & All intervals, median (\%) & $\rho$ \\
+\midrule
+0--2 s  & 16--19 & 6.617 & 4.291 & 2.413 & 0.974 \\
+0--5 s  & 42--46 & 6.559 & 4.224 & 2.355 & 0.975 \\
+0--10 s & 84--92 & 6.382 & 4.223 & 2.205 & 1.000 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The mean late-exposure magnitude fell by about 0.23 percentage points from the 2~s to the 10~s reference (Table~\ref{tab:response}). Only 276 of 640 pairs decreased, so the aggregate decline masks changes in both directions. The distance rankings were similar across the fitted displays. These comparisons cannot recover a pre-exposure baseline or establish predictive validity for LDA.
+
+For a separate classification check, we transformed each sensor trace to $(R(t)-R^0(w))/R^0(w)$ before windowing. We retrained each classifier for each $w$ on the same splits. The raw-resistance results in Table~\ref{tab:classification} do not depend on $w$.
+
+\begin{table}[htbp]
+\centering
+\caption{Run-level performance with relative responses for three reference windows. Entries give the mean $\pm$ sample standard deviation over the same five stratified shuffle splits.}
+\label{tab:sensitivity}
+\small
+\renewcommand{\arraystretch}{1.08}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lccc@{}}
+\toprule
+Model & 0--2 s & 0--5 s & 0--10 s \\
+\midrule
+\multicolumn{4}{@{}l}{\emph{Accuracy}} \\
+KNN & $0.6750\pm0.0685$ & $0.6750\pm0.1425$ & $0.6500\pm0.1046$ \\
+RF & $0.8000\pm0.1118$ & $0.8250\pm0.1118$ & $0.8250\pm0.1118$ \\
+SVM & $0.6500\pm0.1046$ & $0.6500\pm0.1046$ & $0.6250\pm0.1250$ \\
+CNN & $0.5500\pm0.1677$ & $0.5250\pm0.1630$ & $0.6500\pm0.1854$ \\
+LSTM & $0.3500\pm0.1046$ & $0.3750\pm0.1531$ & $0.3000\pm0.0685$ \\
+\midrule
+\multicolumn{4}{@{}l}{\emph{Macro-F1}} \\
+KNN & $0.5875\pm0.0825$ & $0.6017\pm0.1600$ & $0.5725\pm0.1138$ \\
+RF & $0.7542\pm0.1145$ & $0.7833\pm0.1118$ & $0.7833\pm0.1118$ \\
+SVM & $0.5583\pm0.1154$ & $0.5542\pm0.1098$ & $0.5333\pm0.1371$ \\
+CNN & $0.4683\pm0.1864$ & $0.4325\pm0.1723$ & $0.5892\pm0.1963$ \\
+LSTM & $0.2683\pm0.0968$ & $0.2908\pm0.1330$ & $0.2213\pm0.0867$ \\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+Across the three windows, the mean accuracy of each classical classifier varied by 0.025, equivalent to one correct prediction in 40 test appearances (Table~\ref{tab:sensitivity}). CNN accuracy ranged from 0.5250 to 0.6500 and LSTM accuracy from 0.3000 to 0.3750. No window gave the highest accuracy for every model.
+
+\clearpage
+\section{Ablation of absolute resistance information}
+\label{app:ablation}
+Each gas is tied to one file. We tested whether the early resistance level alone could predict the label and how performance changed after removing the absolute scale. All conditions used the same runs, windows, model settings, random seeds, and aggregation rules. We computed each reference from that run alone.
+
+\begin{description}
+    \item[A. Raw resistance.] We used the original resistance traces, as in Table~\ref{tab:classification}.
+    \item[B. Relative response.] We replaced each reading by $(R_{r,k}(t)-R^0_{r,k})/R^0_{r,k}$ before windowing, with the 0--10~s reference. Conditions A and B used the same six statistics per channel for KNN, SVM, and RF, and the same sequence length for CNN and LSTM.
+    \item[C. Reference only.] We retained just the 16 values $R^0_{r,k}$ per run. The classical classifiers received this vector once per retained window. For CNN and LSTM we repeated it at all 253 time steps of each window. No within-run variation remained.
+\end{description}
+
+\begin{table}[htbp]
+\centering
+\caption{Run-level performance by input representation. Entries give the mean $\pm$ sample standard deviation over the same five stratified shuffle splits.}
+\label{tab:ablation}
+\small
+\renewcommand{\arraystretch}{1.08}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lccc@{}}
+\toprule
+Model & A. Raw resistance & B. Relative response & C. Reference only \\
+\midrule
+\multicolumn{4}{@{}l}{\emph{Accuracy}} \\
+KNN & $0.9750\pm0.0559$ & $0.6500\pm0.1046$ & $1.0000\pm0.0000$ \\
+RF & $0.9750\pm0.0559$ & $0.8250\pm0.1118$ & $1.0000\pm0.0000$ \\
+SVM & $0.7750\pm0.1046$ & $0.6250\pm0.1250$ & $0.8500\pm0.1369$ \\
+CNN & $0.8250\pm0.0685$ & $0.6500\pm0.1854$ & $0.8000\pm0.0685$ \\
+LSTM & $0.7000\pm0.0685$ & $0.3000\pm0.0685$ & $0.7250\pm0.0559$ \\
+\midrule
+\multicolumn{4}{@{}l}{\emph{Macro-F1}} \\
+KNN & $0.9667\pm0.0745$ & $0.5725\pm0.1138$ & $1.0000\pm0.0000$ \\
+RF & $0.9667\pm0.0745$ & $0.7833\pm0.1118$ & $1.0000\pm0.0000$ \\
+SVM & $0.7125\pm0.1296$ & $0.5333\pm0.1371$ & $0.8125\pm0.1712$ \\
+CNN & $0.7708\pm0.0859$ & $0.5892\pm0.1963$ & $0.7458\pm0.0812$ \\
+LSTM & $0.6208\pm0.0913$ & $0.2213\pm0.0867$ & $0.6542\pm0.0745$ \\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+With the 10~s reference, all five classifiers had lower mean accuracy in B than in A (Table~\ref{tab:ablation}). RF still identified 33 of 40 test appearances from relative responses. KNN and RF each identified all 40 from reference values alone.
+
+\paragraph{One vector per run.} Repetition adds no independent observations. In C, a single training run supplies at least ten identical vectors, so all seven nearest neighbors can come from that run. We refit the three classical classifiers with one vector per run (24 training and eight test vectors per split). KNN accuracy fell to $0.4750\pm0.0559$ and macro-F1 to $0.3625\pm0.0745$. With only three training runs per gas, seven distinct neighbors must span several classes. RF and SVM each achieved $1.0000\pm0.0000$ for both metrics. Thus RF's result persisted after removing duplicate vectors.
+
+The reference includes the first 10~s of gas exposure. Consequently, C can reflect both file-specific resistance levels and genuine early responses. Independent recordings of each gas with a measured pre-exposure baseline would be needed to distinguish these effects.
+\end{document}

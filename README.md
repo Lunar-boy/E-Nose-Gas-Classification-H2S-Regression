@@ -71,7 +71,7 @@ Run `python fig_h2s_regression_main4.py` from the repository root to redraw the 
 
 ## Reproduce the classification results
 
-The [metrics table](result/metrics_summary.csv) reports means and sample standard deviations across five stratified run-level shuffle splits. Each test split has one run per gas. Test runs can recur across splits. The CNN achieved run accuracy **0.8250 ± 0.0685** and macro-F1 **0.7708 ± 0.0859**. The [confusion matrices](result/) pool predictions across splits, with true classes in rows and predictions in columns.
+The [metrics table](result/metrics_summary.csv) reports means and sample standard deviations across five stratified run-level shuffle splits. Each repeat assigns three runs per gas to training, one to validation and one to testing. All five models fit on 24 runs. Only CNN and LSTM use the eight validation runs for early stopping. The 40 test appearances cover 27 distinct runs. Each gas has only one recording file, so these splits evaluate within-file prediction. The CNN achieved run accuracy **0.8250 ± 0.0685** and macro-F1 **0.7708 ± 0.0859**. The [confusion matrices](result/) pool predictions across splits, with true classes in rows and predictions in columns.
 
 ![Run-level means and standard deviations for the five classifiers](result/figures/metrics_summary_viz.png)
 
@@ -104,11 +104,31 @@ The [heatmap](result/figures/figure_fingerprint_pca.png) uses AUC, initial slope
 
 The [LDA plot](result/figures/figure_lda_only.png) and [combined figure](result/figures/figure_fingerprint_lda.png) use the same colors for gas types and marker sizes for concentrations in ppm. Linear discriminant analysis uses the same 32 standardized features as the published PCA plot and fits all 40 runs using gas type as the class label. LD1 and LD2 account for 94.53% and 5.02% of the discriminative variance. These percentages describe the fitted projection and do not measure predictive accuracy. Some points overlap. The [LDA table](result/lda_scores.csv) lists every run, its unscaled features and its two scores.
 
-### Exposure and recovery with shrinkage LDA
+### Exploratory analysis of exposure and recovery with shrinkage LDA
 
 Run `python tools/postporcess/figure_shrinkage_lda.py` to recreate the [standalone plot](figure/figure_shrinkage_lda_only.png), [vector PDF](figure/figure_shrinkage_lda_only.pdf) and [run scores](figure/shrinkage_lda_scores.csv). The plot follows the layout of `figure/figure_pca_only.pdf`.
 
-Each run uses the first 10 seconds of exposure as a reference. For each sensor, the script computes the relative change in mean resistance over 10–20, 25–35, 50–60, 60–70, 90–100 and 165–175 seconds after exposure begins. It L2-normalizes each 96-element response vector, standardizes each feature across runs and fits LDA with automatic shrinkage and the eigenvalue solver. The two reported ratios sum to more than 100% on this dataset, so the axes show LD1 and LD2 without percentages.
+The supervised projection uses all 40 runs and their gas labels for exploratory visualization. It provides no independent test of gas selectivity. Each run uses the first 10 seconds after exposure onset as a reference. This interval can already contain a sensor response. For each sensor, the script computes the relative change in mean resistance over 10–20, 25–35, 50–60, 60–70, 90–100 and 165–175 seconds after exposure begins. It L2-normalizes each 96-element response vector, standardizes each feature across runs and fits LDA with automatic shrinkage and the eigenvalue solver. The two reported ratios sum to more than 100% on this dataset, so the axes show LD1 and LD2 without percentages.
+
+## Reference-window sensitivity and input ablation
+
+The [paper](E_Nose.pdf) and [LaTeX source](E_Nose_Rewritten.tex) report the additional experiments in Appendices A and B. From the repository root, run
+
+```bash
+OPENBLAS_NUM_THREADS=1 python tools/postporcess/reference_sensitivity.py
+OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=1 python train/reference_experiments.py
+```
+
+The scripts write to `outputs/reference/`. The [response summary](result/reference/response.csv) compares 0–2, 0–5 and 0–10 s references. It reports absolute relative responses in percent and rank correlations of pairwise distances in the fitted LDA plots. The [classification summary](result/reference/classification.csv), [scores by split](result/reference/run_metrics_by_split.csv) and [run assignments](result/reference/partitions.csv) use the same five splits as the main classifiers.
+
+| Condition | Input |
+| --- | --- |
+| A | Raw resistance. A reference duration of zero in the CSV means no normalization. |
+| B | Per-channel relative response `(R - R0) / R0` before windowing, with 2, 5 or 10 s references. |
+| C | The 16 reference values from 0–10 s repeated for each window and held constant over time for CNN and LSTM. |
+| C_unique | A check of C with one vector per run for KNN, RF and SVM. |
+
+RF correctly classified all 40 test appearances from reference values alone, including in the one-vector check. The reference can encode file-specific offsets and early gas responses. Their contributions cannot be separated with one recording per gas.
 
 ## Tools
 

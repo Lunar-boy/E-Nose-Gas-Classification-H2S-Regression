@@ -17,7 +17,8 @@ from figure_fingerprint_pca import (
 WINDOWS = [(10, 20), (25, 35), (50, 60), (60, 70), (90, 100), (165, 175)]
 
 
-def project_responses(df: pd.DataFrame) -> pd.DataFrame:
+def relative_responses(df: pd.DataFrame, reference_s: int) -> tuple[pd.DataFrame, np.ndarray]:
+    """Return run metadata and unnormalized relative responses in interval order."""
     sensors = sorted(df.filter(regex=r"^s\d{2}$").columns)
     runs = df[["run_id", "gas_name"]].drop_duplicates().copy()
     runs["ppm"] = runs.run_id.map(parse_ppm)
@@ -33,11 +34,16 @@ def project_responses(df: pd.DataFrame) -> pd.DataFrame:
             raise ValueError(f"Missing sensor data in the {start}–{end} s window.")
         return means.to_numpy()
 
-    reference = mean_response(0, 10)
+    reference = mean_response(0, reference_s)
     if np.any(reference == 0):
         raise ValueError("Relative response requires a nonzero reference for every channel.")
     relative = np.hstack([(mean_response(a, b) - reference) / reference for a, b in WINDOWS])
+    return runs, relative
+
+
+def fit_projection(runs: pd.DataFrame, relative: np.ndarray) -> pd.DataFrame:
     # Normalize each entire run, then standardize each sensor-window feature.
+    runs = runs.copy()
     features = StandardScaler().fit_transform(normalize(relative))
     lda = LinearDiscriminantAnalysis(n_components=2, solver="eigen", shrinkage="auto")
     runs[["LD1", "LD2"]] = lda.fit_transform(features, runs.gas_name.to_numpy())
@@ -45,6 +51,10 @@ def project_responses(df: pd.DataFrame) -> pd.DataFrame:
     # Preserve the fitted coordinates and omit misleading axis percentages.
     print("Raw LDA ratios:", lda.explained_variance_ratio_)
     return runs
+
+
+def project_responses(df: pd.DataFrame, reference_s: int = 10) -> pd.DataFrame:
+    return fit_projection(*relative_responses(df, reference_s))
 
 
 def main() -> None:
