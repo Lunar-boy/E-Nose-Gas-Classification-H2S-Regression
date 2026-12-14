@@ -579,7 +579,7 @@ def save_standalone_projection(
     )
 
     if integer_y_ticks:
-        ax_only.yaxis.set_major_locator(mpl.ticker.MultipleLocator(2))
+        ax_only.yaxis.set_major_locator(mpl.ticker.MultipleLocator(4))
 
     # Bold tick labels
     for label in (
